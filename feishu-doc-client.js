@@ -390,11 +390,11 @@ async function searchDoc(query, useUAT = true, extraParams = {}) {
   return result.data;
 }
 
-async function createDoc(title, markdown = '') {
+async function createDoc(title, markdown = '', folderToken = '') {
   // 创建文档
   const createResult = await callFeishuAPI('POST', '/docx/v1/documents', {
     title,
-    folder_token: ''
+    folder_token: folderToken
   }, false);
   
   if (createResult.code !== 0) {

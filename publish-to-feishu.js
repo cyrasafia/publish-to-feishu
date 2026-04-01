@@ -3,7 +3,7 @@
  * publish-to-feishu.js - 将带图片的 Markdown 文档发布到飞书
  * 
  * 用法:
- *   node publish-to-feishu.js <markdown文件> [--title <标题>] [--dry-run]
+ *   node publish-to-feishu.js <markdown文件> [--title <标题>] [--folder-token <文件夹token>] [--dry-run]
  * 
  * 原理:
  *   1. 解析 Markdown，提取图片引用，将文本/图片分段
@@ -395,7 +395,7 @@ function extractBlockText(block) {
 
 // ============ 发布逻辑 ============
 
-async function publish(markdownContent, title, sourceDir, imageRefs, placeholders, existingDocId = '') {
+async function publish(markdownContent, title, sourceDir, imageRefs, placeholders, existingDocId = '', folderToken = '') {
   // Step 1: 创建空文档或覆盖已有文档
   let docId = existingDocId;
   if (docId) {
@@ -403,7 +403,7 @@ async function publish(markdownContent, title, sourceDir, imageRefs, placeholder
     console.log(`✅ 已清空文档内容: ${docId}`);
     console.log(`   https://www.feishu.cn/docx/${docId}`);
   } else {
-    const docResult = await createDoc(title, '');
+    const docResult = await createDoc(title, '', folderToken);
     docId = docResult.doc_id || docResult;
     console.log(`✅ 文档已创建: ${docId}`);
     console.log(`   ${docResult.url || `https://www.feishu.cn/docx/${docId}`}`);
@@ -486,11 +486,13 @@ function main() {
 
 选项:
   --title, -t <标题>     文档标题（默认使用文件名）
+  --folder-token <token> 创建文档时指定父文件夹 token
   --dry-run              只解析不发布，显示段落结构
 
 示例:
   node publish-to-feishu.js 协作文档/权限系统1.0.md
   node publish-to-feishu.js 协作文档/权限系统1.0.md --title "权限系统 v2"
+  node publish-to-feishu.js 协作文档/权限系统1.0.md --folder-token fldcnxxxx
   node publish-to-feishu.js 协作文档/权限系统1.0.md --dry-run
 `);
     process.exit(0);
@@ -500,12 +502,14 @@ function main() {
   const titleIdx = args.indexOf('--title');
   const titleShortIdx = args.indexOf('-t');
   const docIdIdx = args.indexOf('--doc-id');
+  const folderTokenIdx = args.indexOf('--folder-token');
   const dryRun = args.includes('--dry-run');
 
   const title = titleIdx >= 0 ? args[titleIdx + 1]
              : titleShortIdx >= 0 ? args[titleShortIdx + 1]
              : path.basename(filePath, path.extname(filePath));
   const existingDocId = docIdIdx >= 0 ? (args[docIdIdx + 1] || '') : '';
+  const folderToken = folderTokenIdx >= 0 ? (args[folderTokenIdx + 1] || '') : '';
 
   if (!fs.existsSync(filePath)) {
     console.error(`❌ 文件不存在: ${filePath}`);
@@ -534,7 +538,7 @@ function main() {
   }
 
   console.log(`\n${'='.repeat(50)}`);
-  publish(publishContent, title, sourceDir, imageRefs, transformed.placeholders, existingDocId).then(() => {
+  publish(publishContent, title, sourceDir, imageRefs, transformed.placeholders, existingDocId, folderToken).then(() => {
     console.log(`\n🎉 发布完成!`);
   }).catch(err => {
     const detail = err?.stack || err?.message || JSON.stringify(err);
