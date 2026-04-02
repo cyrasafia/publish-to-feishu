@@ -22,7 +22,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git@codeup.aliyun.com:zlxt/zl-product/push-to-feishu.git"
+    "url": "git@codeup.aliyun.com:zlxt/zl-product/publish-to-feishu.git"
   },
   "keywords": [
     "feishu",

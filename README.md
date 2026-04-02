@@ -45,7 +45,7 @@ publish-to-feishu "path/to/doc.md"
 若仓库已可被 `npm` 访问（例如已配置 SSH/HTTPS）：
 
 ```bash
-npm install -g git+ssh://git@codeup.aliyun.com:zlxt/zl-product/push-to-feishu.git
+npm install -g git+ssh://git@codeup.aliyun.com:zlxt/zl-product/publish-to-feishu.git
 # 或按你实际的 clone URL 调整
 ```
 
