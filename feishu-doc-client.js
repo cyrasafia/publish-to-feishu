@@ -19,8 +19,20 @@ const { execSync } = require('child_process');
 
 const FEISHU_BASE = 'https://open.feishu.cn/open-apis';
 const FEISHU_TOKEN_SCRIPT = path.join(os.homedir(), '.openclaw/workspace/skills/feishu-token/scripts/feishu_token.py');
-const PUBLISH_CONFIG_PATH = path.join(process.cwd(), 'publish-config.json');
-const TAT_CACHE_PATH = path.join(process.cwd(), '.tat-cache.json');
+
+function resolveConfigBaseDir() {
+  // 优先使用当前目录下的本地配置（便于项目内提交/共享配置）
+  const cwdConfigPath = path.join(process.cwd(), 'publish-config.json');
+  if (fs.existsSync(cwdConfigPath)) return process.cwd();
+
+  // 全局安装/任意目录运行时，默认走用户配置目录
+  const xdgConfigHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  return path.join(xdgConfigHome, 'publish-to-feishu');
+}
+
+const CONFIG_BASE_DIR = resolveConfigBaseDir();
+const PUBLISH_CONFIG_PATH = path.join(CONFIG_BASE_DIR, 'publish-config.json');
+const TAT_CACHE_PATH = path.join(CONFIG_BASE_DIR, '.tat-cache.json');
 // ============ Token Management (via feishu-token skill) ============
 
 function readPublishConfig() {
@@ -43,6 +55,7 @@ function readTatCache() {
 
 function writeTatCache(cache) {
   try {
+    fs.mkdirSync(path.dirname(TAT_CACHE_PATH), { recursive: true });
     fs.writeFileSync(TAT_CACHE_PATH, JSON.stringify(cache, null, 2));
   } catch (_) {}
 }

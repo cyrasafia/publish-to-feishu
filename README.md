@@ -30,7 +30,9 @@ npm install
 npm link
 ```
 
-之后在任意目录（需能访问 `publish-config.json` 等工作目录约定，见下）可用：
+之后在任意目录一般可用：
+- 如果当前目录有 `publish-config.json`，会优先使用它
+- 否则会默认从 `~/.config/publish-to-feishu/` 读取/写入配置与缓存（见下配置说明）
 
 ```bash
 publish-to-feishu "path/to/doc.md"
@@ -63,9 +65,24 @@ npm install -g publish-to-feishu
    cp publish-config.example.json publish-config.json
    ```
 
-2. 编辑 `publish-config.json`：`app_id`、`app_secret`、`default_folder_token`；可选 `tat_api_key`（或环境变量 `FEISHU_TAT_API_KEY`）。
+   如果你使用的是**全局命令**，可以把它放到默认目录：
 
-3. 敏感文件已列入 `.gitignore`，请勿提交 `publish-config.json`、`.tat-cache.json`、`.publish-state.json`。
+   ```bash
+   mkdir -p ~/.config/publish-to-feishu
+   cp publish-config.example.json ~/.config/publish-to-feishu/publish-config.json
+   ```
+
+2. 配置 `app_id`、`app_secret`、`default_folder_token`；可选 `tat_api_key`（或环境变量 `FEISHU_TAT_API_KEY`）。
+
+3. 配置文件默认位置：
+   - 当你在**仓库目录内**运行（例如 `node publish-to-feishu.js ...`），会优先读取当前目录下的 `publish-config.json`
+   - 当你在**任意目录**运行全局命令（例如 `publish-to-feishu ...` 且当前目录没有 `publish-config.json`），默认读取/写入：
+     - `~/.config/publish-to-feishu/publish-config.json`
+     - （缓存）`~/.config/publish-to-feishu/.tat-cache.json`
+     - （映射状态）`~/.config/publish-to-feishu/.publish-state.json`
+   - 也可以通过环境变量 `XDG_CONFIG_HOME` 改变 `~/.config` 的基准目录
+
+4. 敏感文件已列入 `.gitignore`，请勿提交 `publish-config.json`、`.tat-cache.json`、`.publish-state.json`（以及全局配置目录下的同名文件）。
 
 ## 常用命令
 
@@ -106,7 +123,7 @@ publish-to-feishu config --set-app-id ...
      `node publish-to-feishu.js "<markdown_path>"`  
      改为  
      `publish-to-feishu "<markdown_path>"`  
-     并确保 Agent 执行时的当前工作目录能访问你的 `publish-config.json`（通常与配置文件所在目录一致）。
+   一般不再需要切换到仓库目录；只有当规则回退到 `node publish-to-feishu.js` 时才需要当前工作目录能访问 `publish-config.json`。
 
 4. **用户级规则（可选）**  
    - 也可在 Cursor 设置里添加用户规则，内容与本 `.mdc` 类似；注意路径与命令需与你本机安装方式一致。

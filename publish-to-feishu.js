@@ -19,6 +19,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const {
   createDoc,
   convertMarkdownToBlocks: clientConvertMarkdownToBlocks,
@@ -29,8 +30,25 @@ const {
   deleteChildByIndex: clientDeleteChildByIndex,
   uploadImageMaterialToBlock: clientUploadImageMaterialToBlock
 } = require('./feishu-doc-client.js');
-const PUBLISH_CONFIG_PATH = path.join(process.cwd(), 'publish-config.json');
-const PUBLISH_STATE_PATH = path.join(process.cwd(), '.publish-state.json');
+
+function resolveConfigBaseDir() {
+  // 优先使用当前目录下的本地配置（便于项目内提交/共享配置）
+  const cwdConfigPath = path.join(process.cwd(), 'publish-config.json');
+  if (fs.existsSync(cwdConfigPath)) return process.cwd();
+
+  // 全局安装/任意目录运行时，默认走用户配置目录
+  const xdgConfigHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  return path.join(xdgConfigHome, 'publish-to-feishu');
+}
+
+const CONFIG_BASE_DIR = resolveConfigBaseDir();
+const PUBLISH_CONFIG_PATH = path.join(CONFIG_BASE_DIR, 'publish-config.json');
+const PUBLISH_STATE_PATH = path.join(CONFIG_BASE_DIR, '.publish-state.json');
+
+function ensureDirForFile(filePath) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+}
 
 // ============ 常量 ============
 
@@ -131,6 +149,7 @@ function readPublishConfig() {
 }
 
 function writePublishConfig(config) {
+  ensureDirForFile(PUBLISH_CONFIG_PATH);
   fs.writeFileSync(PUBLISH_CONFIG_PATH, JSON.stringify(config, null, 2));
 }
 
@@ -144,6 +163,7 @@ function readPublishState() {
 }
 
 function writePublishState(state) {
+  ensureDirForFile(PUBLISH_STATE_PATH);
   fs.writeFileSync(PUBLISH_STATE_PATH, JSON.stringify(state, null, 2));
 }
 
