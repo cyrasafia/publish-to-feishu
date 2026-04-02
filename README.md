@@ -106,6 +106,16 @@ publish-to-feishu config --set-app-id ...
 
 子命令 `config` 的专用参数见：`publish-to-feishu config --help`。
 
+## doc-id 自动绑定（避免重复创建）
+
+脚本会在**发布成功后**把文档 ID 写回源 Markdown 文件末尾，使用注释格式：
+
+`<!-- feishu-doc-id: <doc_id> -->`
+
+下次再发布时：
+- 若你未显式传 `--doc-id`，会优先从该注释读取 `doc_id`（因此即使文件被移动/复制也能正确覆盖同一飞书文档）。
+- 在实际发布（convert）前会自动移除这条尾部注释，避免它进入飞书正文。
+
 ## Cursor Rule 配置
 
 在 Cursor 里可以让 AI 根据自然语言（例如「把 `xxx.md` 发布到飞书」）自动执行本工具。

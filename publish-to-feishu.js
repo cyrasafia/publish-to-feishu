@@ -54,6 +54,26 @@ function ensureDirForFile(filePath) {
 
 const IMAGE_PATTERN = /!\[\[([^\]]+\.(?:png|jpe?g|gif|webp|bmp|svg))\]\]|!\[[^\]]*\]\(([^)]+)\)/gi;
 const OBSIDIAN_IMAGE_PATTERN = /!\[\[([^\]]+\.(?:png|jpe?g|gif|webp|bmp|svg))\]\]/gi;
+const FEISHU_DOC_ID_COMMENT_ANY_RE = /<!--\s*feishu-doc-id:\s*([A-Za-z0-9_-]+)\s*-->/g;
+const FEISHU_DOC_ID_COMMENT_PREFIX = '<!-- feishu-doc-id: ';
+
+function extractDocIdFromMarkdown(markdownContent) {
+  const matches = [...String(markdownContent || '').matchAll(FEISHU_DOC_ID_COMMENT_ANY_RE)];
+  const last = matches[matches.length - 1];
+  return last?.[1] || '';
+}
+
+function stripDocIdComment(markdownContent) {
+  // 只移除“文件末尾”的 doc-id 注释，避免误伤正文内容
+  return String(markdownContent || '')
+    .replace(FEISHU_DOC_ID_COMMENT_ANY_RE, '')
+    .replace(/\s+$/, '');
+}
+
+function updateMarkdownDocIdComment(markdownContentWithoutComment, docId) {
+  const base = String(markdownContentWithoutComment || '').replace(/\s+$/, '');
+  return `${base}\n${FEISHU_DOC_ID_COMMENT_PREFIX}${docId} -->\n`;
+}
 
 // ============ Markdown 解析 ============
 
@@ -556,7 +576,7 @@ config 子命令选项:
                : path.basename(filePath, path.extname(filePath));
   const sourceKey = path.resolve(filePath);
   const state = readPublishState();
-  const existingDocId = docIdIdx >= 0 ? explicitDocId : (state[sourceKey]?.doc_id || '');
+  let existingDocId = docIdIdx >= 0 ? explicitDocId : (state[sourceKey]?.doc_id || '');
   const explicitFolderToken = readOptionalFlagValueStrict('--folder-token');
 
   const config = readPublishConfig();
@@ -574,7 +594,15 @@ config 子命令选项:
     process.exit(1);
   }
 
-  let content = fs.readFileSync(filePath, 'utf8');
+  const originalMarkdown = fs.readFileSync(filePath, 'utf8');
+  const docIdFromComment = extractDocIdFromMarkdown(originalMarkdown);
+  const markdownWithoutDocIdComment = stripDocIdComment(originalMarkdown);
+  if (docIdIdx < 0 && docIdFromComment) {
+    existingDocId = docIdFromComment;
+  }
+
+  // 发布时要去掉尾部 doc-id 注释，否则会被 convert 进飞书正文
+  let content = markdownWithoutDocIdComment;
   content = stripH1(content);
   content = normalizeObsidianImages(content);
   const transformed = replaceImagesWithPlaceholders(content);
@@ -596,7 +624,16 @@ config 子命令选项:
   }
 
   console.log(`\n${'='.repeat(50)}`);
-  publish(publishContent, title, sourceDir, imageRefs, transformed.placeholders, existingDocId, folderToken, sourceKey).then(() => {
+  publish(publishContent, title, sourceDir, imageRefs, transformed.placeholders, existingDocId, folderToken, sourceKey).then((publishedDocId) => {
+    // 发布成功后：把 doc-id 写回本地 markdown（追加到最后一行注释）
+    if (sourceKey) {
+      try {
+        const newMarkdown = updateMarkdownDocIdComment(markdownWithoutDocIdComment, publishedDocId);
+        fs.writeFileSync(filePath, newMarkdown, 'utf8');
+      } catch (e) {
+        console.warn(`⚠️ 写回 markdown doc-id 失败（不影响飞书发布成功）：${e?.message || e}`);
+      }
+    }
     console.log(`\n🎉 发布完成!`);
   }).catch(err => {
     const detail = err?.stack || err?.message || JSON.stringify(err);
