@@ -379,11 +379,6 @@ async function publish(markdownContent, title, sourceDir, imageRefs, placeholder
       throw new Error(`创建文档失败: ${docResult.error}`);
     }
     docId = docResult?.doc_id || docResult?.data?.document?.document_id || docResult;
-    if (sourceKey) {
-      const state = readPublishState();
-      state[sourceKey] = { doc_id: docId, updated_at: Date.now() };
-      writePublishState(state);
-    }
     console.log(`✅ 文档已创建: ${docId}`);
     console.log(`   ${docResult?.url || `https://www.feishu.cn/docx/${docId}`}`);
   }
@@ -451,6 +446,13 @@ async function publish(markdownContent, title, sourceDir, imageRefs, placeholder
   console.log(`\n${'='.repeat(50)}`);
   console.log(`📄 https://www.feishu.cn/docx/${docId}`);
   console.log(`📊 图片: ${uploaded}/${totalImages}`);
+
+  // 记录 markdown -> doc_id 的映射：无论是新建还是通过 --doc-id 覆盖
+  if (sourceKey) {
+    const state = readPublishState();
+    state[sourceKey] = { doc_id: docId, updated_at: Date.now() };
+    writePublishState(state);
+  }
   return docId;
 }
 
@@ -460,20 +462,33 @@ function main() {
   const args = process.argv.slice(2);
 
   if (args[0] === 'config') {
-    const current = readPublishConfig();
-    const appId = parseOptionValue(args, '--app-id');
-    const appSecret = parseOptionValue(args, '--app-secret');
-    const folderToken = parseOptionValue(args, '--default-folder-token');
+    const CONFIG_FLAGS = new Set(['--app-id', '--app-secret', '--default-folder-token', '--help', '-h']);
+    const readOptionalFlagValueStrict = (flag) => {
+      const idx = args.indexOf(flag);
+      if (idx < 0) return null;
+      const value = args[idx + 1];
+      if (value === undefined || String(value).trim() === '' || CONFIG_FLAGS.has(String(value))) {
+        console.error(`❌ 参数解析失败: ${flag} 需要一个有效值。`);
+        console.error(`   示例: publish-to-feishu config ${flag} <value>`);
+        process.exit(1);
+      }
+      return String(value);
+    };
 
-    if (!appId && !appSecret && !folderToken) {
+    const current = readPublishConfig();
+    const appId = readOptionalFlagValueStrict('--app-id');
+    const appSecret = readOptionalFlagValueStrict('--app-secret');
+    const folderToken = readOptionalFlagValueStrict('--default-folder-token');
+
+    if (appId === null && appSecret === null && folderToken === null) {
       console.log(JSON.stringify(current, null, 2));
       return;
     }
 
     const next = { ...current };
-    if (appId) next.app_id = appId;
-    if (appSecret) next.app_secret = appSecret;
-    if (folderToken) {
+    if (appId !== null) next.app_id = appId;
+    if (appSecret !== null) next.app_secret = appSecret;
+    if (folderToken !== null) {
       next.default_folder_token = folderToken;
       delete next.folder_token;
     }
@@ -486,8 +501,8 @@ function main() {
 
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
     console.log(`
-用法: node publish-to-feishu.js <markdown文件> [选项]
-      node publish-to-feishu.js config [选项]
+用法: publish-to-feishu <markdown文件> [选项]
+      publish-to-feishu config [选项]
 
 主命令选项:
   --title, -t <标题>     文档标题（默认使用文件名）
@@ -501,13 +516,13 @@ config 子命令选项:
   --default-folder-token <token> (config 子命令) 设置默认发布文件夹 token
 
 示例:
-  node publish-to-feishu.js config --app-id cli_xxx --app-secret xxx --default-folder-token fldcnxxx
-  node publish-to-feishu.js config
-  node publish-to-feishu.js 协作文档/权限系统1.0.md
-  node publish-to-feishu.js 协作文档/权限系统1.0.md --title "权限系统 v2"
-  node publish-to-feishu.js 协作文档/权限系统1.0.md --doc-id doxcnxxxx
-  node publish-to-feishu.js 协作文档/权限系统1.0.md --folder-token fldcnxxxx
-  node publish-to-feishu.js 协作文档/权限系统1.0.md --dry-run
+  publish-to-feishu config --app-id cli_xxx --app-secret xxx --default-folder-token fldcnxxx
+  publish-to-feishu config
+  publish-to-feishu 协作文档/权限系统1.0.md
+  publish-to-feishu 协作文档/权限系统1.0.md --title "权限系统 v2"
+  publish-to-feishu 协作文档/权限系统1.0.md --doc-id doxcnxxxx
+  publish-to-feishu 协作文档/权限系统1.0.md --folder-token fldcnxxxx
+  publish-to-feishu 协作文档/权限系统1.0.md --dry-run
 `);
     process.exit(0);
   }
@@ -518,22 +533,41 @@ config 子命令选项:
   const docIdIdx = args.indexOf('--doc-id');
   const folderTokenIdx = args.indexOf('--folder-token');
   const dryRun = args.includes('--dry-run');
-  const config = readPublishConfig();
 
+  const MAIN_FLAGS = new Set(['--title', '-t', '--doc-id', '--folder-token', '--dry-run', '--help', '-h', 'config']);
+  const readOptionalFlagValueStrict = (flag) => {
+    const idx = args.indexOf(flag);
+    if (idx < 0) return null;
+    const value = args[idx + 1];
+    if (value === undefined || String(value).trim() === '' || MAIN_FLAGS.has(String(value))) {
+      console.error(`❌ 参数解析失败: ${flag} 需要一个有效值。`);
+      console.error(`   示例: publish-to-feishu \"<markdown文件>\" ${flag} <value>`);
+      process.exit(1);
+    }
+    return String(value);
+  };
+
+  const explicitDocId = readOptionalFlagValueStrict('--doc-id') ?? '';
+
+  const explicitTitleLong = readOptionalFlagValueStrict('--title');
+  const explicitTitleShort = readOptionalFlagValueStrict('-t');
+  const title = explicitTitleLong !== null ? explicitTitleLong
+               : explicitTitleShort !== null ? explicitTitleShort
+               : path.basename(filePath, path.extname(filePath));
+  const sourceKey = path.resolve(filePath);
+  const state = readPublishState();
+  const existingDocId = docIdIdx >= 0 ? explicitDocId : (state[sourceKey]?.doc_id || '');
+  const explicitFolderToken = readOptionalFlagValueStrict('--folder-token');
+
+  const config = readPublishConfig();
   if (!validateInitializedConfig(config)) {
     console.error('❌ 未检测到初始化配置，请先执行 config 初始化。');
-    console.error('   示例: node publish-to-feishu.js config --app-id <id> --app-secret <secret> --default-folder-token <token>');
+    console.error('   示例: publish-to-feishu config --app-id <id> --app-secret <secret> --default-folder-token <token>');
     process.exit(1);
   }
 
-  const title = titleIdx >= 0 ? args[titleIdx + 1]
-             : titleShortIdx >= 0 ? args[titleShortIdx + 1]
-             : path.basename(filePath, path.extname(filePath));
-  const sourceKey = path.resolve(filePath);
-  const state = readPublishState();
-  const existingDocId = docIdIdx >= 0 ? (args[docIdIdx + 1] || '') : (state[sourceKey]?.doc_id || '');
   const defaultFolderToken = config.default_folder_token || '';
-  const folderToken = folderTokenIdx >= 0 ? (args[folderTokenIdx + 1] || '') : defaultFolderToken;
+  const folderToken = explicitFolderToken !== null ? explicitFolderToken : defaultFolderToken;
 
   if (!fs.existsSync(filePath)) {
     console.error(`❌ 文件不存在: ${filePath}`);
