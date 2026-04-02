@@ -1,5 +1,33 @@
 {
+  "name": "publish-to-feishu",
+  "version": "0.3.0",
+  "description": "将本地 Markdown（含图片）发布到飞书文档",
+  "license": "MIT",
+  "type": "commonjs",
+  "bin": {
+    "publish-to-feishu": "./publish-to-feishu.js"
+  },
+  "main": "publish-to-feishu.js",
+  "files": [
+    "publish-to-feishu.js",
+    "feishu-doc-client.js",
+    "publish-config.example.json",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
     "form-data": "^4.0.5"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git@codeup.aliyun.com:zlxt/zl-product/push-to-feishu.git"
+  },
+  "keywords": [
+    "feishu",
+    "lark",
+    "markdown",
+    "docx"
+  ]
 }

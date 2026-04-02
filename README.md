@@ -1,0 +1,116 @@
+# publish-to-feishu
+
+将本地 Markdown（含相对路径图片）发布到飞书文档：支持新建与覆盖、图片占位与上传、配置与 TAT 缓存。
+
+## 环境要求
+
+- Node.js **18+**
+
+## 安装方式
+
+### 方式一：在本仓库内使用（开发 / 克隆后）
+
+```bash
+cd /path/to/publish-to-feishu
+npm install
+```
+
+执行：
+
+```bash
+node publish-to-feishu.js "path/to/doc.md"
+```
+
+### 方式二：全局命令（npm link，推荐本机开发）
+
+在仓库根目录：
+
+```bash
+npm install
+npm link
+```
+
+之后在任意目录（需能访问 `publish-config.json` 等工作目录约定，见下）可用：
+
+```bash
+publish-to-feishu "path/to/doc.md"
+```
+
+取消全局链接：`npm unlink -g publish-to-feishu`。
+
+### 方式三：从 Git 仓库全局安装
+
+若仓库已可被 `npm` 访问（例如已配置 SSH/HTTPS）：
+
+```bash
+npm install -g git+ssh://git@codeup.aliyun.com:zlxt/zl-product/push-to-feishu.git
+# 或按你实际的 clone URL 调整
+```
+
+安装后命令名为 **`publish-to-feishu`**。
+
+### 方式四：发布到 npm 后安装（若你自行发布）
+
+```bash
+npm install -g publish-to-feishu
+```
+
+## 配置
+
+1. 复制示例配置并填写应用凭证与默认文件夹：
+
+   ```bash
+   cp publish-config.example.json publish-config.json
+   ```
+
+2. 编辑 `publish-config.json`：`app_id`、`app_secret`、`default_folder_token`；可选 `tat_api_key`（或环境变量 `FEISHU_TAT_API_KEY`）。
+
+3. 敏感文件已列入 `.gitignore`，请勿提交 `publish-config.json`、`.tat-cache.json`、`.publish-state.json`。
+
+## 常用命令
+
+```bash
+# 主流程：发布 Markdown
+publish-to-feishu "sample/酒店详情页.md"
+
+# 仅校验、不写入飞书
+publish-to-feishu --dry-run "sample/酒店详情页.md"
+
+# 指定目标文档（覆盖）
+publish-to-feishu --doc-id <doc_id> "sample/酒店详情页.md"
+
+# 指定父文件夹（新建时）
+publish-to-feishu --folder-token <folder_token> "sample/酒店详情页.md"
+
+# 初始化/查看配置向导
+publish-to-feishu config
+publish-to-feishu config --set-app-id ...
+```
+
+子命令 `config` 的专用参数见：`publish-to-feishu config --help`。
+
+## Cursor Rule 配置
+
+在 Cursor 里可以让 AI 根据自然语言（例如「把 `xxx.md` 发布到飞书」）自动执行本工具。
+
+1. **规则文件位置**（本仓库已包含示例）  
+   - 路径：`.cursor/rules/publish-to-feishu-tool.mdc`  
+   - Cursor 会读取项目下 `.cursor/rules/` 中的规则；`alwaysApply: true` 表示在该工作区内默认生效。
+
+2. **复制到其他项目**  
+   - 将 `publish-to-feishu-tool.mdc` 复制到目标仓库的 `.cursor/rules/`。  
+   - 若目标项目未安装全局命令，规则里应使用 **`node publish-to-feishu.js`** 且工作目录为**含有脚本的仓库根目录**；若已 `npm link` 或全局安装，可把规则中的命令改为 **`publish-to-feishu`**。
+
+3. **与 CLI 对齐**  
+   - 全局安装后，可把规则中的执行行从  
+     `node publish-to-feishu.js "<markdown_path>"`  
+     改为  
+     `publish-to-feishu "<markdown_path>"`  
+     并确保 Agent 执行时的当前工作目录能访问你的 `publish-config.json`（通常与配置文件所在目录一致）。
+
+4. **用户级规则（可选）**  
+   - 也可在 Cursor 设置里添加用户规则，内容与本 `.mdc` 类似；注意路径与命令需与你本机安装方式一致。
+
+## 许可证
+
+MIT
