@@ -3,7 +3,8 @@
  * publish-to-feishu.js - 将带图片的 Markdown 文档发布到飞书
  * 
  * 用法:
- *   node publish-to-feishu.js <markdown文件> [--title <标题>] [--folder-token <文件夹token>] [--dry-run]
+ *   node publish-to-feishu.js <markdown文件> [--title <标题>] [--doc-id <文档ID>] [--folder-token <文件夹token>] [--dry-run]
+ *   node publish-to-feishu.js config [--app-id <id>] [--app-secret <secret>] [--default-folder-token <token>]
  * 
  * 原理:
  *   1. 解析 Markdown，提取图片引用，将文本/图片分段
@@ -18,28 +19,18 @@
 
 const fs = require('fs');
 const path = require('path');
-
-// ============ 加载 client 模块 ============
-
-const clientPath = path.join(__dirname, 'feishu-doc-client.js');
-
-function loadClient() {
-  const code = fs.readFileSync(clientPath, 'utf8');
-  const moduleCode = code.replace(/main\(\);?\s*$/, `
-    module.exports = {
-      getTAT, callFeishuAPI, createDoc
-    };
-  `);
-  const tmpFile = path.join(__dirname, '.client-loader.js');
-  fs.writeFileSync(tmpFile, moduleCode);
-  try {
-    return require(tmpFile);
-  } finally {
-    try { fs.unlinkSync(tmpFile); } catch {}
-  }
-}
-
-const { getTAT, callFeishuAPI, createDoc } = loadClient();
+const {
+  createDoc,
+  convertMarkdownToBlocks: clientConvertMarkdownToBlocks,
+  insertDescendants: clientInsertDescendants,
+  clearDocumentContent: clientClearDocumentContent,
+  getBlockData: clientGetBlockData,
+  createImageBlockAt: clientCreateImageBlockAt,
+  deleteChildByIndex: clientDeleteChildByIndex,
+  uploadImageMaterialToBlock: clientUploadImageMaterialToBlock
+} = require('./feishu-doc-client.js');
+const PUBLISH_CONFIG_PATH = path.join(process.cwd(), 'publish-config.json');
+const PUBLISH_STATE_PATH = path.join(process.cwd(), '.publish-state.json');
 
 // ============ 常量 ============
 
@@ -130,16 +121,48 @@ function stripH1(content) {
   return content;
 }
 
+function readPublishConfig() {
+  try {
+    if (!fs.existsSync(PUBLISH_CONFIG_PATH)) return {};
+    return JSON.parse(fs.readFileSync(PUBLISH_CONFIG_PATH, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function writePublishConfig(config) {
+  fs.writeFileSync(PUBLISH_CONFIG_PATH, JSON.stringify(config, null, 2));
+}
+
+function readPublishState() {
+  try {
+    if (!fs.existsSync(PUBLISH_STATE_PATH)) return {};
+    return JSON.parse(fs.readFileSync(PUBLISH_STATE_PATH, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function writePublishState(state) {
+  fs.writeFileSync(PUBLISH_STATE_PATH, JSON.stringify(state, null, 2));
+}
+
+function validateInitializedConfig(config) {
+  return Boolean(config?.app_id && config?.app_secret && config?.default_folder_token);
+}
+
+function parseOptionValue(args, optionName) {
+  const idx = args.indexOf(optionName);
+  return idx >= 0 ? (args[idx + 1] || '') : '';
+}
+
 // ============ 飞书 API ============
 
 /**
  * 调用飞书 convert API，将 Markdown 转为 Block
  */
 async function convertMarkdownToBlocks(markdown) {
-  return await callFeishuAPI('POST', '/docx/v1/documents/blocks/convert', {
-    content_type: 'markdown',
-    content: markdown
-  });
+  return clientConvertMarkdownToBlocks(markdown);
 }
 
 function sanitizeTableMergeInfo(block) {
@@ -209,10 +232,7 @@ async function insertDescendants(docId, firstLevelIds, descendants) {
   let currentDescendants = [];
   const flush = async () => {
     if (currentRoots.length === 0) return;
-    const result = await callFeishuAPI('POST', `/docx/v1/documents/${docId}/blocks/${docId}/descendant`, {
-      children_id: currentRoots,
-      descendants: currentDescendants
-    });
+    const result = await clientInsertDescendants(docId, currentRoots, currentDescendants);
     if (result.code !== 0) {
       throw new Error(`插入嵌套块失败: ${result.msg}`);
     }
@@ -239,46 +259,11 @@ async function insertDescendants(docId, firstLevelIds, descendants) {
 }
 
 async function uploadImageMaterialToBlock(docId, blockId, imagePath, width = 600, align = 1, height = -1) {
-  const token = await getTAT();
-  const fileName = path.basename(imagePath);
-  const fileBuffer = fs.readFileSync(imagePath);
-  const form = new FormData();
-  form.append('file', new Blob([fileBuffer]), fileName);
-  form.append('file_name', fileName);
-  form.append('parent_type', 'docx_image');
-  form.append('parent_node', blockId);
-  form.append('size', fileBuffer.length.toString());
-
-  const response = await fetch('https://open.feishu.cn/open-apis/drive/v1/medias/upload_all', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`
-    },
-    body: form
-  });
-  const uploadResult = await response.json();
-
-  if (uploadResult.code !== 0) {
-    throw new Error(`上传图片失败: ${uploadResult.msg}`);
-  }
-
-  const imageToken = uploadResult.data.file_token;
-  const replaceImage = { token: imageToken, width, align, height };
-  const updateResult = await callFeishuAPI('PATCH', `/docx/v1/documents/${docId}/blocks/${blockId}`, {
-    replace_image: replaceImage
-  });
-
-  if (updateResult.code !== 0) {
-    throw new Error(`设置图片素材失败: ${updateResult.msg}`);
-  }
+  return clientUploadImageMaterialToBlock(docId, blockId, imagePath, width, align, height);
 }
 
 async function getBlock(docId, blockId) {
-  const result = await callFeishuAPI('GET', `/docx/v1/documents/${docId}/blocks/${blockId}`);
-  if (result.code !== 0) {
-    throw new Error(`获取块失败: ${result.msg}`);
-  }
-  return result.data?.block;
+  return clientGetBlockData(docId, blockId);
 }
 
 function readPngSize(buffer) {
@@ -336,49 +321,15 @@ function getDisplaySize(imagePath, maxWidth = 600) {
 }
 
 async function createImageBlockAt(docId, parentId, index, width, height) {
-  const result = await callFeishuAPI('POST', `/docx/v1/documents/${docId}/blocks/${parentId}/children`, {
-    index,
-    children: [{ block_type: 27, image: { token: '', width, height } }]
-  });
-  if (result.code !== 0) {
-    throw new Error(`创建图片块失败: ${result.msg}`);
-  }
-  const blockId = result.data?.children?.[0]?.block_id || result.data?.children?.[0]?.children?.[0];
-  if (!blockId) throw new Error('创建图片块后未返回 block_id');
-  return blockId;
+  return clientCreateImageBlockAt(docId, parentId, index, width, height);
 }
 
 async function deleteChildByIndex(docId, parentId, index) {
-  const result = await callFeishuAPI('DELETE', `/docx/v1/documents/${docId}/blocks/${parentId}/children/batch_delete`, {
-    start_index: index,
-    end_index: index + 1
-  });
-  if (result.code !== 0) {
-    throw new Error(`删除占位块失败: ${result.msg}`);
-  }
+  return clientDeleteChildByIndex(docId, parentId, index);
 }
 
 async function clearDocumentContent(docId) {
-  const rootResult = await callFeishuAPI('GET', `/docx/v1/documents/${docId}/blocks/${docId}`);
-  if (rootResult.code !== 0) {
-    throw new Error(`获取文档根块失败: ${rootResult.msg}`);
-  }
-
-  let children = rootResult.data?.block?.children || [];
-  while (children.length > 0) {
-    const result = await callFeishuAPI('DELETE', `/docx/v1/documents/${docId}/blocks/${docId}/children/batch_delete`, {
-      start_index: 0,
-      end_index: Math.min(children.length, 200)
-    });
-    if (result.code !== 0) {
-      throw new Error(`清空文档内容失败: ${result.msg}`);
-    }
-    const refreshed = await callFeishuAPI('GET', `/docx/v1/documents/${docId}/blocks/${docId}`);
-    if (refreshed.code !== 0) {
-      throw new Error(`刷新文档根块失败: ${refreshed.msg}`);
-    }
-    children = refreshed.data?.block?.children || [];
-  }
+  return clientClearDocumentContent(docId);
 }
 
 function collectTextFromElements(elements = []) {
@@ -395,7 +346,7 @@ function extractBlockText(block) {
 
 // ============ 发布逻辑 ============
 
-async function publish(markdownContent, title, sourceDir, imageRefs, placeholders, existingDocId = '', folderToken = '') {
+async function publish(markdownContent, title, sourceDir, imageRefs, placeholders, existingDocId = '', folderToken = '', sourceKey = '') {
   // Step 1: 创建空文档或覆盖已有文档
   let docId = existingDocId;
   if (docId) {
@@ -404,9 +355,17 @@ async function publish(markdownContent, title, sourceDir, imageRefs, placeholder
     console.log(`   https://www.feishu.cn/docx/${docId}`);
   } else {
     const docResult = await createDoc(title, '', folderToken);
-    docId = docResult.doc_id || docResult;
+    if (docResult?.error) {
+      throw new Error(`创建文档失败: ${docResult.error}`);
+    }
+    docId = docResult?.doc_id || docResult?.data?.document?.document_id || docResult;
+    if (sourceKey) {
+      const state = readPublishState();
+      state[sourceKey] = { doc_id: docId, updated_at: Date.now() };
+      writePublishState(state);
+    }
     console.log(`✅ 文档已创建: ${docId}`);
-    console.log(`   ${docResult.url || `https://www.feishu.cn/docx/${docId}`}`);
+    console.log(`   ${docResult?.url || `https://www.feishu.cn/docx/${docId}`}`);
   }
 
   // Step 2: convert 全量 Markdown 为文档块
@@ -480,18 +439,53 @@ async function publish(markdownContent, title, sourceDir, imageRefs, placeholder
 function main() {
   const args = process.argv.slice(2);
 
+  if (args[0] === 'config') {
+    const current = readPublishConfig();
+    const appId = parseOptionValue(args, '--app-id');
+    const appSecret = parseOptionValue(args, '--app-secret');
+    const folderToken = parseOptionValue(args, '--default-folder-token');
+
+    if (!appId && !appSecret && !folderToken) {
+      console.log(JSON.stringify(current, null, 2));
+      return;
+    }
+
+    const next = { ...current };
+    if (appId) next.app_id = appId;
+    if (appSecret) next.app_secret = appSecret;
+    if (folderToken) {
+      next.default_folder_token = folderToken;
+      delete next.folder_token;
+    }
+
+    writePublishConfig(next);
+    console.log(`✅ 配置已写入: ${PUBLISH_CONFIG_PATH}`);
+    console.log(JSON.stringify(next, null, 2));
+    return;
+  }
+
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
     console.log(`
 用法: node publish-to-feishu.js <markdown文件> [选项]
+      node publish-to-feishu.js config [选项]
 
-选项:
+主命令选项:
   --title, -t <标题>     文档标题（默认使用文件名）
-  --folder-token <token> 创建文档时指定父文件夹 token
+  --doc-id <id>          指定要覆盖发布的文档 ID（优先级高于自动映射）
+  --folder-token <token> 创建文档时指定父文件夹 token（不传则用 publish-config.json 的 default_folder_token）
   --dry-run              只解析不发布，显示段落结构
 
+config 子命令选项:
+  --app-id <id>          (config 子命令) 设置 Feishu app_id
+  --app-secret <secret>  (config 子命令) 设置 Feishu app_secret
+  --default-folder-token <token> (config 子命令) 设置默认发布文件夹 token
+
 示例:
+  node publish-to-feishu.js config --app-id cli_xxx --app-secret xxx --default-folder-token fldcnxxx
+  node publish-to-feishu.js config
   node publish-to-feishu.js 协作文档/权限系统1.0.md
   node publish-to-feishu.js 协作文档/权限系统1.0.md --title "权限系统 v2"
+  node publish-to-feishu.js 协作文档/权限系统1.0.md --doc-id doxcnxxxx
   node publish-to-feishu.js 协作文档/权限系统1.0.md --folder-token fldcnxxxx
   node publish-to-feishu.js 协作文档/权限系统1.0.md --dry-run
 `);
@@ -504,12 +498,22 @@ function main() {
   const docIdIdx = args.indexOf('--doc-id');
   const folderTokenIdx = args.indexOf('--folder-token');
   const dryRun = args.includes('--dry-run');
+  const config = readPublishConfig();
+
+  if (!validateInitializedConfig(config)) {
+    console.error('❌ 未检测到初始化配置，请先执行 config 初始化。');
+    console.error('   示例: node publish-to-feishu.js config --app-id <id> --app-secret <secret> --default-folder-token <token>');
+    process.exit(1);
+  }
 
   const title = titleIdx >= 0 ? args[titleIdx + 1]
              : titleShortIdx >= 0 ? args[titleShortIdx + 1]
              : path.basename(filePath, path.extname(filePath));
-  const existingDocId = docIdIdx >= 0 ? (args[docIdIdx + 1] || '') : '';
-  const folderToken = folderTokenIdx >= 0 ? (args[folderTokenIdx + 1] || '') : '';
+  const sourceKey = path.resolve(filePath);
+  const state = readPublishState();
+  const existingDocId = docIdIdx >= 0 ? (args[docIdIdx + 1] || '') : (state[sourceKey]?.doc_id || '');
+  const defaultFolderToken = config.default_folder_token || '';
+  const folderToken = folderTokenIdx >= 0 ? (args[folderTokenIdx + 1] || '') : defaultFolderToken;
 
   if (!fs.existsSync(filePath)) {
     console.error(`❌ 文件不存在: ${filePath}`);
@@ -538,7 +542,7 @@ function main() {
   }
 
   console.log(`\n${'='.repeat(50)}`);
-  publish(publishContent, title, sourceDir, imageRefs, transformed.placeholders, existingDocId, folderToken).then(() => {
+  publish(publishContent, title, sourceDir, imageRefs, transformed.placeholders, existingDocId, folderToken, sourceKey).then(() => {
     console.log(`\n🎉 发布完成!`);
   }).catch(err => {
     const detail = err?.stack || err?.message || JSON.stringify(err);

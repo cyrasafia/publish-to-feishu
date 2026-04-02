@@ -19,7 +19,33 @@ const { execSync } = require('child_process');
 
 const FEISHU_BASE = 'https://open.feishu.cn/open-apis';
 const FEISHU_TOKEN_SCRIPT = path.join(os.homedir(), '.openclaw/workspace/skills/feishu-token/scripts/feishu_token.py');
+const PUBLISH_CONFIG_PATH = path.join(process.cwd(), 'publish-config.json');
+const TAT_CACHE_PATH = path.join(process.cwd(), '.tat-cache.json');
 // ============ Token Management (via feishu-token skill) ============
+
+function readPublishConfig() {
+  try {
+    if (!fs.existsSync(PUBLISH_CONFIG_PATH)) return {};
+    return JSON.parse(fs.readFileSync(PUBLISH_CONFIG_PATH, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function readTatCache() {
+  try {
+    if (!fs.existsSync(TAT_CACHE_PATH)) return null;
+    return JSON.parse(fs.readFileSync(TAT_CACHE_PATH, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeTatCache(cache) {
+  try {
+    fs.writeFileSync(TAT_CACHE_PATH, JSON.stringify(cache, null, 2));
+  } catch (_) {}
+}
 
 function getTokenFromSkill(type) {
   const cmd = `python3 ${FEISHU_TOKEN_SCRIPT} ${type}`;
@@ -42,8 +68,51 @@ function getTokenFromSkill(type) {
   }
 }
 
-async function getTAT() { return getTokenFromSkill('tat'); }
+async function getTAT() {
+  const config = readPublishConfig();
+  if (config.app_id && config.app_secret) {
+    const cache = readTatCache();
+    const now = Date.now();
+    if (cache?.token && cache?.expires_at && now < cache.expires_at - 60000) {
+      return cache.token;
+    }
+    try {
+      const tat = await getTATByApiKey(config.app_id, config.app_secret);
+      const ttlMs = Math.max(60, tat.expire || 7200) * 1000;
+      writeTatCache({
+        token: tat.token,
+        fetched_at: now,
+        expires_at: now + ttlMs
+      });
+      return tat.token;
+    } catch (e) {
+      // 回退到既有 token 获取方式，保证兼容老流程
+      console.error(`⚠️  API Key 获取 TAT 失败，回退本地 token: ${e.message}`);
+    }
+  }
+  return getTokenFromSkill('tat');
+}
 async function getUAT() { return getTokenFromSkill('uat'); }
+
+async function getTATByApiKey(appId, appSecret) {
+  if (!appId || !appSecret) {
+    throw new Error('appId/appSecret 不能为空');
+  }
+  const result = await httpsRequest({
+    hostname: 'open.feishu.cn',
+    path: '/open-apis/auth/v3/tenant_access_token/internal',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' }
+  }, JSON.stringify({ app_id: appId, app_secret: appSecret }));
+
+  if (result.code !== 0 || !result.tenant_access_token) {
+    throw new Error(`通过 API Key 获取 TAT 失败: ${result.msg || 'unknown error'}`);
+  }
+  return {
+    token: result.tenant_access_token,
+    expire: Number(result.expire || 0)
+  };
+}
 
 // ============ HTTP Client ============
 
@@ -419,6 +488,95 @@ async function createDoc(title, markdown = '', folderToken = '') {
     title,
     url: `https://www.feishu.cn/docx/${docId}`
   };
+}
+
+async function convertMarkdownToBlocks(markdown) {
+  return callFeishuAPI('POST', '/docx/v1/documents/blocks/convert', {
+    content_type: 'markdown',
+    content: markdown
+  });
+}
+
+async function insertDescendants(docId, childrenIds, descendants) {
+  return callFeishuAPI('POST', `/docx/v1/documents/${docId}/blocks/${docId}/descendant`, {
+    children_id: childrenIds,
+    descendants
+  });
+}
+
+async function clearDocumentContent(docId) {
+  let root = await callFeishuAPI('GET', `/docx/v1/documents/${docId}/blocks/${docId}`, null, false);
+  if (root.code !== 0) throw new Error(`获取文档根块失败: ${root.msg}`);
+
+  let children = root.data?.block?.children || [];
+  while (children.length > 0) {
+    const del = await callFeishuAPI('DELETE', `/docx/v1/documents/${docId}/blocks/${docId}/children/batch_delete`, {
+      start_index: 0,
+      end_index: Math.min(children.length, 200)
+    }, false);
+    if (del.code !== 0) throw new Error(`清空文档内容失败: ${del.msg}`);
+    root = await callFeishuAPI('GET', `/docx/v1/documents/${docId}/blocks/${docId}`, null, false);
+    if (root.code !== 0) throw new Error(`刷新文档根块失败: ${root.msg}`);
+    children = root.data?.block?.children || [];
+  }
+}
+
+async function getBlockData(docId, blockId) {
+  const result = await callFeishuAPI('GET', `/docx/v1/documents/${docId}/blocks/${blockId}`, null, false);
+  if (result.code !== 0) throw new Error(`获取块失败: ${result.msg}`);
+  return result.data?.block;
+}
+
+async function createImageBlockAt(docId, parentId, index, width, height) {
+  const result = await callFeishuAPI('POST', `/docx/v1/documents/${docId}/blocks/${parentId}/children`, {
+    index,
+    children: [{ block_type: 27, image: { token: '', width, height } }]
+  }, false);
+  if (result.code !== 0) throw new Error(`创建图片块失败: ${result.msg}`);
+  const blockId = result.data?.children?.[0]?.block_id || result.data?.children?.[0]?.children?.[0];
+  if (!blockId) throw new Error('创建图片块后未返回 block_id');
+  return blockId;
+}
+
+async function deleteChildByIndex(docId, parentId, index) {
+  const result = await callFeishuAPI('DELETE', `/docx/v1/documents/${docId}/blocks/${parentId}/children/batch_delete`, {
+    start_index: index,
+    end_index: index + 1
+  }, false);
+  if (result.code !== 0) throw new Error(`删除占位块失败: ${result.msg}`);
+}
+
+async function uploadImageMaterialToBlock(docId, blockId, imagePath, width = 600, align = 1, height = -1) {
+  if (!fs.existsSync(imagePath)) {
+    throw new Error(`图片不存在: ${imagePath}`);
+  }
+  const token = await getTAT();
+  const fileName = path.basename(imagePath);
+  const fileBuffer = fs.readFileSync(imagePath);
+  const form = new FormData();
+  form.append('file', new Blob([fileBuffer]), fileName);
+  form.append('file_name', fileName);
+  form.append('parent_type', 'docx_image');
+  form.append('parent_node', blockId);
+  form.append('size', fileBuffer.length.toString());
+
+  const response = await fetch('https://open.feishu.cn/open-apis/drive/v1/medias/upload_all', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form
+  });
+  const uploadResult = await response.json();
+  if (uploadResult.code !== 0) {
+    throw new Error(`上传图片失败: ${uploadResult.msg}`);
+  }
+
+  const imageToken = uploadResult.data.file_token;
+  const updateResult = await callFeishuAPI('PATCH', `/docx/v1/documents/${docId}/blocks/${blockId}`, {
+    replace_image: { token: imageToken, width, align, height }
+  }, false);
+  if (updateResult.code !== 0) {
+    throw new Error(`设置图片素材失败: ${updateResult.msg}`);
+  }
 }
 
 async function fetchDoc(docId) {
@@ -1378,4 +1536,21 @@ async function main() {
   }
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  getTAT,
+  getUAT,
+  getTATByApiKey,
+  callFeishuAPI,
+  createDoc,
+  convertMarkdownToBlocks,
+  insertDescendants,
+  clearDocumentContent,
+  getBlockData,
+  createImageBlockAt,
+  deleteChildByIndex,
+  uploadImageMaterialToBlock
+};
