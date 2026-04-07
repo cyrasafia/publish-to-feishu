@@ -7,18 +7,15 @@
  *   node feishu-doc-client.js <command> [options]
  * 
  * 认证:
- *   - TAT: 从 ~/.openclaw/openclaw.json 读取 appId/appSecret，自动获取
- *   - UAT: 从 ~/.openclaw/feishu-tokens.json 读取（由 feishu-token skill 管理）
+ *   - TAT: 从 publish-config.json 读取 app_id/app_secret，自动获取并缓存
  */
 
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const os = require('os');
-const { execSync } = require('child_process');
 
 const FEISHU_BASE = 'https://open.feishu.cn/open-apis';
-const FEISHU_TOKEN_SCRIPT = path.join(os.homedir(), '.openclaw/workspace/skills/feishu-token/scripts/feishu_token.py');
 
 function resolveConfigBaseDir() {
   // 优先使用当前目录下的本地配置（便于项目内提交/共享配置）
@@ -33,7 +30,7 @@ function resolveConfigBaseDir() {
 const CONFIG_BASE_DIR = resolveConfigBaseDir();
 const PUBLISH_CONFIG_PATH = path.join(CONFIG_BASE_DIR, 'publish-config.json');
 const TAT_CACHE_PATH = path.join(CONFIG_BASE_DIR, '.tat-cache.json');
-// ============ Token Management (via feishu-token skill) ============
+// ============ Token Management ============
 
 function readPublishConfig() {
   try {
@@ -60,52 +57,27 @@ function writeTatCache(cache) {
   } catch (_) {}
 }
 
-function getTokenFromSkill(type) {
-  const cmd = `python3 ${FEISHU_TOKEN_SCRIPT} ${type}`;
-  try {
-    const result = JSON.parse(execSync(cmd, { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] }));
-    if (!result.token) throw new Error(result.message || 'No token returned');
-    return result.token;
-  } catch (e) {
-    // 兼容无 feishu_token.py 的环境：回退读取项目下 feishu-token.json
-    try {
-      const fallbackPath = path.join(process.cwd(), 'feishu-token.json');
-      if (fs.existsSync(fallbackPath)) {
-        const fallback = JSON.parse(fs.readFileSync(fallbackPath, 'utf8'));
-        const key = type === 'uat' ? 'user_access_token' : 'tenant_access_token';
-        if (fallback[key]) return fallback[key];
-      }
-    } catch (_) {}
-    if (e.message.includes('No token') || e.message.includes('过期') || e.message.includes('未找到')) throw e;
-    throw new Error(`获取 ${type.toUpperCase()} 失败: ${e.message}`);
-  }
-}
-
 async function getTAT() {
   const config = readPublishConfig();
-  if (config.app_id && config.app_secret) {
-    const cache = readTatCache();
-    const now = Date.now();
-    if (cache?.token && cache?.expires_at && now < cache.expires_at - 60000) {
-      return cache.token;
-    }
-    try {
-      const tat = await getTATByApiKey(config.app_id, config.app_secret);
-      const ttlMs = Math.max(60, tat.expire || 7200) * 1000;
-      writeTatCache({
-        token: tat.token,
-        fetched_at: now,
-        expires_at: now + ttlMs
-      });
-      return tat.token;
-    } catch (e) {
-      // 回退到既有 token 获取方式，保证兼容老流程
-      console.error(`⚠️  API Key 获取 TAT 失败，回退本地 token: ${e.message}`);
-    }
+  if (!config.app_id || !config.app_secret) {
+    throw new Error('缺少 app_id/app_secret，无法获取 TAT。请先执行 config 初始化。');
   }
-  return getTokenFromSkill('tat');
+
+  const cache = readTatCache();
+  const now = Date.now();
+  if (cache?.token && cache?.expires_at && now < cache.expires_at - 60000) {
+    return cache.token;
+  }
+
+  const tat = await getTATByApiKey(config.app_id, config.app_secret);
+  const ttlMs = Math.max(60, tat.expire || 7200) * 1000;
+  writeTatCache({
+    token: tat.token,
+    fetched_at: now,
+    expires_at: now + ttlMs
+  });
+  return tat.token;
 }
-async function getUAT() { return getTokenFromSkill('uat'); }
 
 async function getTATByApiKey(appId, appSecret) {
   if (!appId || !appSecret) {
@@ -150,14 +122,15 @@ async function httpsRequest(options, postData = null) {
   });
 }
 
-// getTAT defined above via feishu-token skill
-
-// getUAT defined above via feishu-token skill
+// getTAT defined above
 
 // ============ Feishu API Client ============
 
 async function callFeishuAPI(method, apiPath, data = null, useUAT = false, params = {}) {
-  const token = useUAT ? await getUAT() : await getTAT();
+  if (useUAT) {
+    throw new Error('UAT 模式已移除，请使用 TAT（app_id/app_secret）');
+  }
+  const token = await getTAT();
   
   const queryParams = Object.keys(params)
     .map(k => `${encodeURIComponent(k)}=${encodeURIComponent(params[k])}`)
@@ -1178,7 +1151,6 @@ Block 操作:
 
 认证:
   tat             - 获取 TAT（自动获取并缓存）
-  uat             - 检查 UAT 状态
   list            - 列出所有可用工具
 `);
 }
@@ -1200,15 +1172,6 @@ async function main() {
       case 'tat':
         const tat = await getTAT();
         console.log(JSON.stringify({ token: tat.substring(0, 20) + '...', valid: true }, null, 2));
-        break;
-      
-      case 'uat':
-        try {
-          const uat = await getUAT();
-          console.log(JSON.stringify({ token: uat.substring(0, 20) + '...', valid: true }, null, 2));
-        } catch (e) {
-          console.log(JSON.stringify({ valid: false, error: e.message }, null, 2));
-        }
         break;
       
       case 'call':
@@ -1555,7 +1518,6 @@ if (require.main === module) {
 
 module.exports = {
   getTAT,
-  getUAT,
   getTATByApiKey,
   callFeishuAPI,
   createDoc,
