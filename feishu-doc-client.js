@@ -476,6 +476,18 @@ async function createDoc(title, markdown = '', folderToken = '') {
   };
 }
 
+async function getDocumentTitle(docId) {
+  const result = await callFeishuAPI('GET', `/docx/v1/documents/${docId}`, null, false);
+  if (result.code !== 0) {
+    throw new Error(`获取文档信息失败: ${result.msg}`);
+  }
+  const title = result?.data?.document?.title || '';
+  if (!title) {
+    throw new Error('文档标题为空');
+  }
+  return title;
+}
+
 async function convertMarkdownToBlocks(markdown) {
   return callFeishuAPI('POST', '/docx/v1/documents/blocks/convert', {
     content_type: 'markdown',
@@ -842,44 +854,70 @@ async function getMediaInfo(docId) {
 }
 
 async function downloadMedia(fileToken, savePath) {
-  // 获取下载链接
-  const result = await callFeishuAPI('GET', `/drive/v1/medias/${fileToken}/download`, null, false);
-  
-  if (result.code !== 0) {
-    throw new Error(`获取下载链接失败: ${result.msg}`);
+  const token = await getTAT();
+
+  function streamToFile(response, targetPath) {
+    return new Promise((resolve, reject) => {
+      const writeStream = fs.createWriteStream(targetPath);
+      response.pipe(writeStream);
+      writeStream.on('finish', () => {
+        writeStream.close();
+        resolve(targetPath);
+      });
+      writeStream.on('error', reject);
+    });
   }
-  
-  const downloadUrl = result.data?.download_url || result.download_url;
-  if (!downloadUrl) {
-    throw new Error('未获取到下载链接');
+
+  function fetchByUrl(url, headers = {}) {
+    return new Promise((resolve, reject) => {
+      const req = https.get(url, { headers }, async (res) => {
+        try {
+          if (res.statusCode === 301 || res.statusCode === 302) {
+            const redirectUrl = res.headers.location;
+            if (!redirectUrl) {
+              reject(new Error('下载重定向缺少 location'));
+              return;
+            }
+            resolve(await fetchByUrl(redirectUrl));
+            return;
+          }
+
+          if (res.statusCode !== 200) {
+            reject(new Error(`下载失败: ${res.statusCode}`));
+            return;
+          }
+
+          const contentType = String(res.headers['content-type'] || '');
+          if (contentType.includes('application/json')) {
+            let raw = '';
+            res.on('data', (chunk) => { raw += chunk; });
+            res.on('end', async () => {
+              try {
+                const parsed = JSON.parse(raw);
+                const downloadUrl = parsed?.data?.download_url || parsed?.download_url;
+                if (!downloadUrl) {
+                  reject(new Error(`下载响应缺少 download_url: ${parsed?.msg || 'unknown'}`));
+                  return;
+                }
+                resolve(await fetchByUrl(downloadUrl));
+              } catch (e) {
+                reject(new Error(`解析下载 JSON 失败: ${e.message}`));
+              }
+            });
+            return;
+          }
+
+          resolve(await streamToFile(res, savePath));
+        } catch (e) {
+          reject(e);
+        }
+      });
+      req.on('error', reject);
+    });
   }
-  
-  // 下载文件
-  return new Promise((resolve, reject) => {
-    https.get(downloadUrl, (res) => {
-      if (res.statusCode === 301 || res.statusCode === 302) {
-        https.get(res.headers.location, (redirectRes) => {
-          const writeStream = fs.createWriteStream(savePath);
-          redirectRes.pipe(writeStream);
-          writeStream.on('finish', () => {
-            writeStream.close();
-            resolve(savePath);
-          });
-          writeStream.on('error', reject);
-        }).on('error', reject);
-      } else if (res.statusCode === 200) {
-        const writeStream = fs.createWriteStream(savePath);
-        res.pipe(writeStream);
-        writeStream.on('finish', () => {
-          writeStream.close();
-          resolve(savePath);
-        });
-        writeStream.on('error', reject);
-      } else {
-        reject(new Error(`下载失败: ${res.statusCode}`));
-      }
-    }).on('error', reject);
-  });
+
+  const apiUrl = `${FEISHU_BASE}/drive/v1/medias/${encodeURIComponent(fileToken)}/download`;
+  return fetchByUrl(apiUrl, { Authorization: `Bearer ${token}` });
 }
 
 // ============ File Upload ============
@@ -1521,11 +1559,14 @@ module.exports = {
   getTATByApiKey,
   callFeishuAPI,
   createDoc,
+  getDocumentTitle,
   convertMarkdownToBlocks,
   insertDescendants,
   clearDocumentContent,
   getBlockData,
   createImageBlockAt,
   deleteChildByIndex,
-  uploadImageMaterialToBlock
+  uploadImageMaterialToBlock,
+  listBlocks,
+  downloadMedia
 };

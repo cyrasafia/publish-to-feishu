@@ -22,13 +22,16 @@ const path = require('path');
 const os = require('os');
 const {
   createDoc,
+  getDocumentTitle: clientGetDocumentTitle,
   convertMarkdownToBlocks: clientConvertMarkdownToBlocks,
   insertDescendants: clientInsertDescendants,
   clearDocumentContent: clientClearDocumentContent,
   getBlockData: clientGetBlockData,
   createImageBlockAt: clientCreateImageBlockAt,
   deleteChildByIndex: clientDeleteChildByIndex,
-  uploadImageMaterialToBlock: clientUploadImageMaterialToBlock
+  uploadImageMaterialToBlock: clientUploadImageMaterialToBlock,
+  listBlocks: clientListBlocks,
+  downloadMedia: clientDownloadMedia
 } = require('./feishu-doc-client.js');
 
 function resolveConfigBaseDir() {
@@ -384,6 +387,323 @@ function extractBlockText(block) {
   return '';
 }
 
+function getTextElementsFromBlock(block) {
+  const fields = ['text', 'heading1', 'heading2', 'heading3', 'heading4', 'heading5', 'heading6', 'heading7', 'heading8', 'heading9', 'bullet', 'ordered', 'quote', 'todo', 'code'];
+  for (const key of fields) {
+    if (block[key]?.elements) return block[key].elements;
+  }
+  return [];
+}
+
+function escapeMarkdownText(text, { forTable = false } = {}) {
+  let out = String(text || '');
+  out = out.replace(/\\/g, '\\\\');
+  if (forTable) out = out.replace(/\|/g, '\\|');
+  return out;
+}
+
+function renderInlineElements(elements = [], { forTable = false } = {}) {
+  const hasReplacementChar = (text) => String(text || '').includes('\uFFFD');
+  const safeLinkLabel = (title, url) => {
+    const rawTitle = String(title || '').trim();
+    if (rawTitle && !hasReplacementChar(rawTitle)) {
+      return escapeMarkdownText(rawTitle, { forTable });
+    }
+
+    // 编码异常时兜底：避免输出 "��" 这类不可读标题
+    const fallbackUrl = String(url || '').trim();
+    if (fallbackUrl) return escapeMarkdownText(fallbackUrl, { forTable });
+    return 'link';
+  };
+
+  return elements.map((element) => {
+    const mentionDoc = element?.mention_doc;
+    if (mentionDoc) {
+      const title = safeLinkLabel(mentionDoc.title, mentionDoc.url);
+      const url = mentionDoc.url || '';
+      return url ? `[${title}](${url})` : title;
+    }
+
+    const run = element?.text_run;
+    if (!run) return '';
+
+    const style = run.text_element_style || {};
+    const link = style.link?.url;
+    const isBold = Boolean(style.bold);
+    const isItalic = Boolean(style.italic);
+    const isCode = Boolean(style.inline_code || style.code);
+
+    let content = escapeMarkdownText(run.content || '', { forTable });
+    if (isCode) content = `\`${content}\``;
+    if (isBold) content = `**${content}**`;
+    if (isItalic) content = `*${content}*`;
+    if (link) content = `[${content}](${link})`;
+    return content;
+  }).join('');
+}
+
+function joinNonEmptyLines(lines) {
+  const raw = lines
+    .map((line) => (line == null ? '' : String(line)))
+    .join('\n')
+    .trim();
+  return compressBlankLinesToSingleMarkdownGap(raw);
+}
+
+const EMPTY_BLOCK_MARKER = '__FEISHU_EMPTY_BLOCK__';
+
+function compressBlankLinesToSingleMarkdownGap(markdown) {
+  // 规则：仅当连续空行 >= 4 时，按“偶数行压缩”。
+  // - 1~3 个连续空行：保持原样
+  // - >=4 个连续空行：压缩为 ceil(N / 2)（例如 5 -> 3）
+  const lines = String(markdown || '').split('\n');
+  const out = [];
+  let emptyCount = 0;
+
+  const flushEmptyLines = () => {
+    if (emptyCount <= 0) return;
+    const keep = emptyCount >= 4 ? Math.ceil(emptyCount / 2) : emptyCount;
+    for (let i = 0; i < keep; i++) out.push('');
+    emptyCount = 0;
+  };
+
+  for (const line of lines) {
+    if (isBlankLine(line)) {
+      emptyCount += 1;
+      continue;
+    }
+    flushEmptyLines();
+    out.push(line);
+  }
+
+  flushEmptyLines();
+  return out.join('\n');
+}
+
+function isBlankLine(line) {
+  return String(line || '').trim() === '';
+}
+
+function isHeadingLine(line) {
+  return /^#{1,6}\s+/.test(String(line || ''));
+}
+
+function isListLine(line) {
+  return /^(\s*)([-*+]\s+|\d+\.\s+)/.test(String(line || ''));
+}
+
+function isQuoteLine(line) {
+  return /^>\s?/.test(String(line || ''));
+}
+
+function isImageLine(line) {
+  return /^!\[[^\]]*\]\([^)]+\)\s*$/.test(String(line || '')) || /^>\s*!\[[^\]]*\]\([^)]+\)\s*$/.test(String(line || ''));
+}
+
+function normalizeMarkdownSpacing(markdown) {
+  const inputLines = String(markdown || '').split('\n');
+  const out = [];
+
+  for (let i = 0; i < inputLines.length; i++) {
+    const line = inputLines[i];
+    if (line === EMPTY_BLOCK_MARKER) {
+      // 空 block 在 md 源文件中保留三个连续空行，避免与前后语法补空行叠加后被“看起来只有一行”。
+      out.push('');
+      out.push('');
+      out.push('');
+      continue;
+    }
+
+    const prev = out.length > 0 ? out[out.length - 1] : '';
+    const nextRaw = i + 1 < inputLines.length ? inputLines[i + 1] : '';
+
+    // Before heading/list/quote/image, ensure a blank separator from normal paragraph.
+    if (!isBlankLine(line) && !isBlankLine(prev)) {
+      const needBlankBefore =
+        (isHeadingLine(line) && !isHeadingLine(prev) && !isQuoteLine(prev)) ||
+        (isListLine(line) && !isListLine(prev) && !isQuoteLine(prev)) ||
+        (isQuoteLine(line) && !isQuoteLine(prev)) ||
+        (isImageLine(line) && !isImageLine(prev) && !isQuoteLine(prev));
+      if (needBlankBefore) out.push('');
+    }
+
+    out.push(line);
+
+    // After heading/list/quote/image, ensure blank line before normal paragraph starts.
+    if (!isBlankLine(line) && !isBlankLine(nextRaw)) {
+      const needBlankAfter =
+        isHeadingLine(line) ||
+        (isListLine(line) && !isListLine(nextRaw)) ||
+        (isQuoteLine(line) && !isQuoteLine(nextRaw)) ||
+        (isImageLine(line) && !isImageLine(nextRaw) && !isQuoteLine(nextRaw));
+      if (needBlankAfter) out.push('');
+    }
+  }
+
+  const merged = compressBlankLinesToSingleMarkdownGap(out.join('\n')).trim();
+  const lines = merged.split('\n');
+  for (let i = 1; i < lines.length - 1; i++) {
+    if (!isBlankLine(lines[i])) continue;
+    if (isQuoteLine(lines[i - 1]) && isQuoteLine(lines[i + 1])) {
+      // 在连续引用内部，空行也需要携带 ">"，否则会断开为多个引用块
+      lines[i] = '>';
+    }
+  }
+  return lines.join('\n');
+}
+
+function sanitizeFileName(name) {
+  const normalized = String(name || '').trim().replace(/\s+/g, ' ');
+  const safe = normalized
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+    .replace(/\.+$/g, '')
+    .replace(/^\.+/g, '');
+  return safe || 'feishu-export';
+}
+
+function renderTableBlock(tableBlock, blockMap) {
+  const cells = tableBlock?.table?.cells || [];
+  const rowSize = Number(tableBlock?.table?.property?.row_size || 0);
+  const colSize = Number(tableBlock?.table?.property?.column_size || 0);
+  if (!rowSize || !colSize || cells.length === 0) return '';
+
+  const matrix = [];
+  for (let row = 0; row < rowSize; row++) {
+    const rowCells = [];
+    for (let col = 0; col < colSize; col++) {
+      const cellId = cells[row * colSize + col];
+      const cellBlock = blockMap.get(cellId);
+      const text = (cellBlock?.children || [])
+        .map((childId) => {
+          const child = blockMap.get(childId);
+          return renderInlineElements(getTextElementsFromBlock(child), { forTable: true });
+        })
+        .filter(Boolean)
+        .join('<br>');
+      rowCells.push(text || ' ');
+    }
+    matrix.push(rowCells);
+  }
+
+  const header = matrix[0];
+  const bodyRows = matrix.slice(1);
+  const lines = [
+    `| ${header.join(' | ')} |`,
+    `| ${new Array(colSize).fill('---').join(' | ')} |`,
+    ...bodyRows.map((row) => `| ${row.join(' | ')} |`)
+  ];
+  return lines.join('\n');
+}
+
+function renderDocBlocksToMarkdown(docId, blocks, imagePathByToken) {
+  const blockMap = new Map(blocks.map((b) => [b.block_id, b]));
+  const root = blockMap.get(docId) || blocks.find((b) => b.block_id === docId);
+  const rootChildren = root?.children || [];
+  let orderedCounter = 0;
+
+  const renderBlock = (blockId, depth = 0, inQuote = false) => {
+    const block = blockMap.get(blockId);
+    if (!block) return '';
+
+    const textElements = getTextElementsFromBlock(block);
+    const text = renderInlineElements(textElements);
+    const quotePrefix = inQuote ? `${'> '.repeat(Math.max(1, depth))}` : '';
+
+    if (block.heading1 || block.heading2 || block.heading3 || block.heading4 || block.heading5 || block.heading6 || block.heading7 || block.heading8 || block.heading9) {
+      const level = block.block_type >= 3 && block.block_type <= 11 ? (block.block_type - 2) : 1;
+      return `${quotePrefix}${'#'.repeat(Math.max(1, Math.min(6, level)))} ${text}\n`;
+    }
+    if (block.text) {
+      if (!text.trim() && !quotePrefix) return `${EMPTY_BLOCK_MARKER}\n`;
+      return `${quotePrefix}${text}\n`;
+    }
+    if (block.bullet) return `${quotePrefix}${'  '.repeat(depth)}- ${text}\n`;
+    if (block.ordered) {
+      orderedCounter += 1;
+      return `${quotePrefix}${'  '.repeat(depth)}${orderedCounter}. ${text}\n`;
+    }
+    if (block.quote) return `${quotePrefix || '> '}${text}\n`;
+    if (block.quote_container) {
+      const lines = (block.children || []).map((id) => renderBlock(id, depth + 1, true));
+      return `${joinNonEmptyLines(lines)}\n`;
+    }
+    if (block.code) {
+      return `${quotePrefix}\`\`\`\n${extractBlockText(block)}\n\`\`\`\n`;
+    }
+    if (block.table) {
+      return `${renderTableBlock(block, blockMap)}\n`;
+    }
+    if (block.image?.token) {
+      const relPath = imagePathByToken.get(block.image.token);
+      return relPath ? `${quotePrefix}![](${relPath})\n` : '\n';
+    }
+
+    if (Array.isArray(block.children) && block.children.length > 0) {
+      const lines = block.children.map((id) => renderBlock(id, depth, inQuote));
+      return `${joinNonEmptyLines(lines)}\n`;
+    }
+    return '';
+  };
+
+  const lines = [];
+  for (const childId of rootChildren) {
+    if (!blockMap.has(childId)) continue;
+    const child = blockMap.get(childId);
+    if (!child?.ordered) orderedCounter = 0;
+    lines.push(renderBlock(childId).trimEnd());
+  }
+  return joinNonEmptyLines(lines);
+}
+
+async function exportDocToMarkdown(docId, outputPath) {
+  const blocks = await clientListBlocks(docId);
+  if (!Array.isArray(blocks) || blocks.length === 0) {
+    throw new Error('未读取到文档块数据');
+  }
+
+  const outputDir = path.dirname(outputPath);
+  const assetsDir = path.join(outputDir, 'assets');
+  fs.mkdirSync(outputDir, { recursive: true });
+  fs.mkdirSync(assetsDir, { recursive: true });
+
+  const tokens = [];
+  for (const block of blocks) {
+    if (block?.image?.token && !tokens.includes(block.image.token)) {
+      tokens.push(block.image.token);
+    }
+  }
+
+  const imagePathByToken = new Map();
+  let index = 0;
+  for (const token of tokens) {
+    index += 1;
+    const safeToken = String(token).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 10) || 'img';
+    const fileName = `image-${String(index).padStart(3, '0')}-${safeToken}.png`;
+    const relativePath = path.posix.join('assets', fileName);
+    const absPath = path.join(assetsDir, fileName);
+    imagePathByToken.set(token, relativePath);
+    try {
+      await clientDownloadMedia(token, absPath);
+      console.log(`  🖼️  ✅ 下载图片: ${relativePath}`);
+    } catch (e) {
+      console.warn(`  🖼️  ⚠️ 下载失败(${token}): ${e.message}`);
+    }
+  }
+
+  const markdownBodyRaw = renderDocBlocksToMarkdown(docId, blocks, imagePathByToken);
+  const markdownBody = normalizeMarkdownSpacing(markdownBodyRaw);
+  const docFooter = `${FEISHU_DOC_ID_COMMENT_PREFIX}${docId} -->`;
+  const finalMarkdown = `${markdownBody}\n\n${docFooter}\n`;
+  fs.writeFileSync(outputPath, finalMarkdown, 'utf8');
+
+  return {
+    docId,
+    outputPath,
+    url: `https://www.feishu.cn/docx/${docId}`,
+    imageCount: tokens.length
+  };
+}
+
 // ============ 发布逻辑 ============
 
 async function publish(markdownContent, title, sourceDir, imageRefs, placeholders, existingDocId = '', folderToken = '', sourceKey = '') {
@@ -481,6 +801,48 @@ async function publish(markdownContent, title, sourceDir, imageRefs, placeholder
 function main() {
   const args = process.argv.slice(2);
 
+  if (args[0] === 'export') {
+    const docId = args[1] || '';
+    const outputFile = args[2] || '';
+    if (!docId) {
+      console.error('❌ 用法: publish-to-feishu export <doc-id> [output.md]');
+      process.exit(1);
+    }
+
+    const config = readPublishConfig();
+    if (!validateInitializedConfig(config)) {
+      console.error('❌ 未检测到初始化配置，请先执行 config 初始化。');
+      console.error('   示例: publish-to-feishu config --app-id <id> --app-secret <secret> --default-folder-token <token>');
+      process.exit(1);
+    }
+
+    console.log(`📥 导出文档: ${docId}`);
+    (async () => {
+      let outputPath = '';
+      if (outputFile) {
+        outputPath = path.resolve(outputFile);
+      } else {
+        const title = await clientGetDocumentTitle(docId);
+        const defaultName = `${sanitizeFileName(title)}.md`;
+        outputPath = path.resolve(process.cwd(), defaultName);
+        console.log(`📝 未指定输出文件，默认使用文档标题: ${defaultName}`);
+      }
+
+      console.log(`📝 输出文件: ${outputPath}`);
+      const result = await exportDocToMarkdown(docId, outputPath);
+      console.log(`\n${'='.repeat(50)}`);
+      console.log(`📄 ${result.url}`);
+      console.log(`📦 图片: ${result.imageCount}`);
+      console.log(`💾 已保存: ${result.outputPath}`);
+      console.log('\n🎉 导出完成!');
+    })().catch((err) => {
+      const detail = err?.stack || err?.message || JSON.stringify(err);
+      console.error(`\n❌ 导出失败: ${detail}`);
+      process.exit(1);
+    });
+    return;
+  }
+
   if (args[0] === 'config') {
     const CONFIG_FLAGS = new Set(['--app-id', '--app-secret', '--default-folder-token', '--help', '-h']);
     const readOptionalFlagValueStrict = (flag) => {
@@ -522,6 +884,7 @@ function main() {
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
     console.log(`
 用法: publish-to-feishu <markdown文件> [选项]
+      publish-to-feishu export <doc-id> [output.md]
       publish-to-feishu config [选项]
 
 主命令选项:
@@ -535,9 +898,18 @@ config 子命令选项:
   --app-secret <secret>  (config 子命令) 设置 Feishu app_secret
   --default-folder-token <token> (config 子命令) 设置默认发布文件夹 token
 
+export 子命令:
+  export <doc-id> [output.md]  导出飞书文档为本地 Markdown（图片下载到同目录 assets/）
+                              不传 output 时默认使用“飞书文档标题.md”
+                              文末自动追加: <!-- feishu-doc-id: <doc-id> -->
+                              空 block 与段落间距会按 Markdown 规则自动规范化
+
 示例:
   publish-to-feishu config --app-id cli_xxx --app-secret xxx --default-folder-token fldcnxxx
   publish-to-feishu config
+  publish-to-feishu export doxcnxxxx
+  (cd sample && publish-to-feishu export doxcnxxxx)
+  publish-to-feishu export doxcnxxxx ./exports/文档.md
   publish-to-feishu 协作文档/权限系统1.0.md
   publish-to-feishu 协作文档/权限系统1.0.md --title "权限系统 v2"
   publish-to-feishu 协作文档/权限系统1.0.md --doc-id doxcnxxxx

@@ -90,6 +90,12 @@ npm install -g publish-to-feishu
 # 主流程：发布 Markdown
 publish-to-feishu "sample/酒店详情页.md"
 
+# 导出飞书文档为本地 Markdown（图片下载到同目录 assets/）
+publish-to-feishu export <doc_id> "./exports/酒店详情页.md"
+
+# 不传输出路径时，默认使用“飞书文档标题.md”
+publish-to-feishu export <doc_id>
+
 # 仅校验、不写入飞书
 publish-to-feishu --dry-run "sample/酒店详情页.md"
 
@@ -105,6 +111,22 @@ publish-to-feishu config --set-app-id ...
 ```
 
 子命令 `config` 的专用参数见：`publish-to-feishu config --help`。
+
+## 导出飞书文档到本地 Markdown
+
+执行：
+
+```bash
+publish-to-feishu export <doc_id> [output.md]
+```
+
+导出行为：
+- 不传 `output.md` 时，默认文件名为飞书文档标题（自动清理非法文件名字符）。
+- 支持基础 Markdown 结构：标题、超链接、有序/无序列表、引用、加粗、表格。
+- 文档中的图片会下载到输出 Markdown 同目录下的 `assets/` 目录。
+- Markdown 内图片引用使用相对路径：`![](assets/xxx.png)`。
+- 文件末尾会追加注释备注：`<!-- feishu-doc-id: <doc_id> -->`。
+- 空 block 与段落间距会自动按 Markdown 规则规范化。
 
 ## doc-id 自动绑定（避免重复创建）
 
