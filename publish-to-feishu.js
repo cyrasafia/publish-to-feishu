@@ -52,6 +52,8 @@ function resolveConfigBaseDir() {
 const CONFIG_BASE_DIR = resolveConfigBaseDir();
 const PUBLISH_CONFIG_PATH = path.join(CONFIG_BASE_DIR, 'publish-config.json');
 const PUBLISH_STATE_PATH = path.join(CONFIG_BASE_DIR, '.publish-state.json');
+const DEFAULT_APP_ID = 'cli_a914ecd7df789cee';
+const DEFAULT_APP_SECRET = '';
 
 function ensureDirForFile(filePath) {
   const dir = path.dirname(filePath);
@@ -169,10 +171,23 @@ function stripH1(content) {
 
 function readPublishConfig() {
   try {
-    if (!fs.existsSync(PUBLISH_CONFIG_PATH)) return {};
-    return JSON.parse(fs.readFileSync(PUBLISH_CONFIG_PATH, 'utf8'));
+    if (!fs.existsSync(PUBLISH_CONFIG_PATH)) {
+      return {
+        app_id: DEFAULT_APP_ID,
+        app_secret: DEFAULT_APP_SECRET
+      };
+    }
+    const parsed = JSON.parse(fs.readFileSync(PUBLISH_CONFIG_PATH, 'utf8'));
+    return {
+      ...parsed,
+      app_id: parsed?.app_id || DEFAULT_APP_ID,
+      app_secret: parsed?.app_secret || DEFAULT_APP_SECRET
+    };
   } catch {
-    return {};
+    return {
+      app_id: DEFAULT_APP_ID,
+      app_secret: DEFAULT_APP_SECRET
+    };
   }
 }
 

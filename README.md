@@ -72,7 +72,8 @@ npm install -g publish-to-feishu
    cp publish-config.example.json ~/.config/publish-to-feishu/publish-config.json
    ```
 
-2. 配置 `app_id`、`app_secret`、`default_folder_token`；可选：
+2. 配置 `default_folder_token`；可选：
+   - `app_id`、`app_secret`（不配置时使用内置默认值；配置后优先使用用户值）
    - `oauth_redirect_uri`（默认 `http://localhost:3000/callback`）
    - `oauth_scopes`（空格或逗号分隔，通常可留空）
 
