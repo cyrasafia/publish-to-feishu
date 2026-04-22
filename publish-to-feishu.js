@@ -160,6 +160,20 @@ function parseMarkdownSegments(content) {
   return segments;
 }
 
+function maskSecret(value, visibleChars = 4) {
+  const str = String(value || '');
+  if (str.length <= visibleChars) return '*'.repeat(str.length);
+  return str.slice(0, visibleChars) + '*'.repeat(Math.min(str.length - visibleChars, 24));
+}
+
+function maskConfigSecrets(config) {
+  const masked = { ...config };
+  if (masked.app_secret) {
+    masked.app_secret = maskSecret(masked.app_secret);
+  }
+  return masked;
+}
+
 function stripH1(content) {
   const lines = content.split('\n');
   if (lines[0] && lines[0].startsWith('# ')) {
@@ -193,10 +207,6 @@ function readPublishConfig() {
 function writePublishConfig(config) {
   ensureDirForFile(PUBLISH_CONFIG_PATH);
   fs.writeFileSync(PUBLISH_CONFIG_PATH, JSON.stringify(config, null, 2));
-}
-
-function validateInitializedConfig(config) {
-  return Boolean(config?.app_id && config?.app_secret && config?.default_folder_token);
 }
 
 function parseOptionValue(args, optionName) {
@@ -996,11 +1006,6 @@ function main() {
     }
 
     const config = readPublishConfig();
-    if (!validateInitializedConfig(config)) {
-      console.error('❌ 未检测到初始化配置，请先执行 config 初始化。');
-      console.error('   示例: publish-to-feishu config --app-id <id> --app-secret <secret> --default-folder-token <token>');
-      process.exit(1);
-    }
 
     console.log(`📥 导出文档: ${docId}`);
     (async () => {
@@ -1051,7 +1056,7 @@ function main() {
     const oauthScopes = readOptionalFlagValueStrict('--oauth-scopes');
 
     if (appId === null && appSecret === null && folderToken === null && oauthRedirectUri === null && oauthScopes === null) {
-      console.log(JSON.stringify(current, null, 2));
+      console.log(JSON.stringify(maskConfigSecrets(current), null, 2));
       return;
     }
 
@@ -1067,7 +1072,7 @@ function main() {
 
     writePublishConfig(next);
     console.log(`✅ 配置已写入: ${PUBLISH_CONFIG_PATH}`);
-    console.log(JSON.stringify(next, null, 2));
+    console.log(JSON.stringify(maskConfigSecrets(next), null, 2));
     return;
   }
 
@@ -1152,11 +1157,6 @@ auth 子命令:
   const explicitFolderToken = readOptionalFlagValueStrict('--folder-token');
 
   const config = readPublishConfig();
-  if (!validateInitializedConfig(config)) {
-    console.error('❌ 未检测到初始化配置，请先执行 config 初始化。');
-    console.error('   示例: publish-to-feishu config --app-id <id> --app-secret <secret> --default-folder-token <token>');
-    process.exit(1);
-  }
 
   const defaultFolderToken = config.default_folder_token || '';
   const folderToken = explicitFolderToken !== null ? explicitFolderToken : defaultFolderToken;
