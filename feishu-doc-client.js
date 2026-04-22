@@ -7,7 +7,7 @@
  *   node feishu-doc-client.js <command> [options]
  * 
  * 认证:
- *   - TAT: 从 publish-config.json 读取 app_id/app_secret，自动获取并缓存
+ *   - UAT: 通过 OAuth 获取 user_access_token，支持缓存与自动刷新
  */
 
 const fs = require('fs');
@@ -29,7 +29,7 @@ function resolveConfigBaseDir() {
 
 const CONFIG_BASE_DIR = resolveConfigBaseDir();
 const PUBLISH_CONFIG_PATH = path.join(CONFIG_BASE_DIR, 'publish-config.json');
-const TAT_CACHE_PATH = path.join(CONFIG_BASE_DIR, '.tat-cache.json');
+const UAT_CACHE_PATH = path.join(CONFIG_BASE_DIR, '.uat-cache.json');
 // ============ Token Management ============
 
 function readPublishConfig() {
@@ -41,62 +41,178 @@ function readPublishConfig() {
   }
 }
 
-function readTatCache() {
+function readUatCache() {
   try {
-    if (!fs.existsSync(TAT_CACHE_PATH)) return null;
-    return JSON.parse(fs.readFileSync(TAT_CACHE_PATH, 'utf8'));
+    if (!fs.existsSync(UAT_CACHE_PATH)) return null;
+    return JSON.parse(fs.readFileSync(UAT_CACHE_PATH, 'utf8'));
   } catch {
     return null;
   }
 }
 
-function writeTatCache(cache) {
+function writeUatCache(cache) {
   try {
-    fs.mkdirSync(path.dirname(TAT_CACHE_PATH), { recursive: true });
-    fs.writeFileSync(TAT_CACHE_PATH, JSON.stringify(cache, null, 2));
+    fs.mkdirSync(path.dirname(UAT_CACHE_PATH), { recursive: true });
+    fs.writeFileSync(UAT_CACHE_PATH, JSON.stringify(cache, null, 2));
   } catch (_) {}
 }
 
-async function getTAT() {
-  const config = readPublishConfig();
+function getOAuthRedirectUri(config = {}) {
+  return config.oauth_redirect_uri || 'http://localhost:3000/callback';
+}
+
+function parseOAuthScopes(config = {}) {
+  const raw = String(config.oauth_scopes || '').trim();
+  if (!raw) return '';
+  return raw
+    .split(/[,\s]+/)
+    .map(s => s.trim())
+    .filter(Boolean)
+    .join(' ');
+}
+
+function getOAuthAuthorizeUrl(config = readPublishConfig(), state = '') {
+  if (!config.app_id) {
+    throw new Error('缺少 app_id，无法生成 OAuth 授权链接');
+  }
+  const params = new URLSearchParams({
+    app_id: String(config.app_id),
+    redirect_uri: getOAuthRedirectUri(config),
+    response_type: 'code',
+    state: state || `publish-to-feishu-${Date.now()}`
+  });
+  const scopes = parseOAuthScopes(config);
+  if (scopes) params.set('scope', scopes);
+  return `https://open.feishu.cn/open-apis/authen/v1/authorize?${params.toString()}`;
+}
+
+function normalizeTokenPayload(result = {}) {
+  const payload = result?.data || result || {};
+  return {
+    access_token: payload.access_token || payload.user_access_token || '',
+    refresh_token: payload.refresh_token || '',
+    expires_in: Number(payload.expires_in || payload.expire || 0)
+  };
+}
+
+async function exchangeCodeForUserToken(code, config = readPublishConfig()) {
   if (!config.app_id || !config.app_secret) {
-    throw new Error('缺少 app_id/app_secret，无法获取 TAT。请先执行 config 初始化。');
+    throw new Error('缺少 app_id/app_secret，无法进行 OAuth 授权换取 token');
+  }
+  if (!code) {
+    throw new Error('code 不能为空');
+  }
+  const requestBody = {
+    grant_type: 'authorization_code',
+    code: String(code),
+    app_id: String(config.app_id),
+    app_secret: String(config.app_secret),
+    redirect_uri: getOAuthRedirectUri(config)
+  };
+  const result = await httpsRequest({
+    hostname: 'open.feishu.cn',
+    path: '/open-apis/authen/v2/oauth/token',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' }
+  }, JSON.stringify(requestBody));
+
+  if (result.code !== 0) {
+    throw new Error(`OAuth code 换取 user_access_token 失败: ${result.msg || 'unknown error'}`);
   }
 
-  const cache = readTatCache();
+  const tokenData = normalizeTokenPayload(result);
+  if (!tokenData.access_token) {
+    throw new Error('OAuth 返回中缺少 access_token');
+  }
+  return tokenData;
+}
+
+async function refreshUserAccessToken(refreshToken, config = readPublishConfig()) {
+  if (!config.app_id || !config.app_secret) {
+    throw new Error('缺少 app_id/app_secret，无法刷新 user_access_token');
+  }
+  if (!refreshToken) {
+    throw new Error('refresh_token 为空，无法刷新');
+  }
+
+  const requestBody = {
+    grant_type: 'refresh_token',
+    refresh_token: String(refreshToken),
+    app_id: String(config.app_id),
+    app_secret: String(config.app_secret)
+  };
+  const result = await httpsRequest({
+    hostname: 'open.feishu.cn',
+    path: '/open-apis/authen/v2/oauth/token',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' }
+  }, JSON.stringify(requestBody));
+
+  if (result.code !== 0) {
+    throw new Error(`刷新 user_access_token 失败: ${result.msg || 'unknown error'}`);
+  }
+
+  const tokenData = normalizeTokenPayload(result);
+  if (!tokenData.access_token) {
+    throw new Error('刷新响应中缺少 access_token');
+  }
+  return tokenData;
+}
+
+function persistUserToken(tokenData) {
   const now = Date.now();
-  if (cache?.token && cache?.expires_at && now < cache.expires_at - 60000) {
-    return cache.token;
-  }
-
-  const tat = await getTATByApiKey(config.app_id, config.app_secret);
-  const ttlMs = Math.max(60, tat.expire || 7200) * 1000;
-  writeTatCache({
-    token: tat.token,
+  const ttlMs = Math.max(60, Number(tokenData.expires_in || 7200)) * 1000;
+  writeUatCache({
+    token_type: 'user_access_token',
+    access_token: tokenData.access_token,
+    refresh_token: tokenData.refresh_token || '',
+    expires_in: Number(tokenData.expires_in || 0),
     fetched_at: now,
     expires_at: now + ttlMs
   });
-  return tat.token;
 }
 
-async function getTATByApiKey(appId, appSecret) {
-  if (!appId || !appSecret) {
-    throw new Error('appId/appSecret 不能为空');
-  }
-  const result = await httpsRequest({
-    hostname: 'open.feishu.cn',
-    path: '/open-apis/auth/v3/tenant_access_token/internal',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' }
-  }, JSON.stringify({ app_id: appId, app_secret: appSecret }));
+async function authorizeWithCode(code, config = readPublishConfig()) {
+  const tokenData = await exchangeCodeForUserToken(code, config);
+  persistUserToken(tokenData);
+  return tokenData.access_token;
+}
 
-  if (result.code !== 0 || !result.tenant_access_token) {
-    throw new Error(`通过 API Key 获取 TAT 失败: ${result.msg || 'unknown error'}`);
+async function getUserAccessToken() {
+  const config = readPublishConfig();
+  if (!config.app_id || !config.app_secret) {
+    throw new Error('缺少 app_id/app_secret，无法获取 user_access_token。请先执行 config 初始化。');
   }
-  return {
-    token: result.tenant_access_token,
-    expire: Number(result.expire || 0)
-  };
+
+  const cache = readUatCache();
+  const now = Date.now();
+  if (cache?.access_token && cache?.expires_at && now < cache.expires_at - 60000) {
+    return cache.access_token;
+  }
+
+  if (cache?.refresh_token) {
+    try {
+      const refreshed = await refreshUserAccessToken(cache.refresh_token, config);
+      persistUserToken(refreshed);
+      return refreshed.access_token;
+    } catch (e) {
+      // 刷新失败时继续走授权提示
+    }
+  }
+
+  const authUrl = getOAuthAuthorizeUrl(config);
+  throw new Error(
+    `未找到可用的 user_access_token。请先完成 OAuth 授权：\n` +
+    `1) 打开链接并授权：\n${authUrl}\n` +
+    `2) 授权回调后获取 code，执行：\n` +
+    `   node feishu-doc-client.js auth --code <code>`
+  );
+}
+
+// 兼容旧命名，避免外部调用断裂
+async function getTAT() { return getUserAccessToken(); }
+async function getTATByApiKey() {
+  throw new Error('已切换为 user_access_token 模式，不再支持 tenant_access_token。');
 }
 
 // ============ HTTP Client ============
@@ -127,10 +243,7 @@ async function httpsRequest(options, postData = null) {
 // ============ Feishu API Client ============
 
 async function callFeishuAPI(method, apiPath, data = null, useUAT = false, params = {}) {
-  if (useUAT) {
-    throw new Error('UAT 模式已移除，请使用 TAT（app_id/app_secret）');
-  }
-  const token = await getTAT();
+  const token = await getUserAccessToken();
   
   const queryParams = Object.keys(params)
     .map(k => `${encodeURIComponent(k)}=${encodeURIComponent(params[k])}`)
@@ -1188,7 +1301,9 @@ Block 操作:
   download-media  - 下载媒体文件
 
 认证:
-  tat             - 获取 TAT（自动获取并缓存）
+  auth            - 通过 OAuth code 完成授权并缓存 user_access_token
+  auth-url        - 打印 OAuth 授权链接
+  uat             - 获取 user_access_token（自动刷新）
   list            - 列出所有可用工具
 `);
 }
@@ -1207,9 +1322,28 @@ async function main() {
         await listTools();
         break;
       
+      case 'auth-url': {
+        const authUrl = getOAuthAuthorizeUrl(readPublishConfig());
+        console.log(JSON.stringify({ authorize_url: authUrl }, null, 2));
+        break;
+      }
+
+      case 'auth': {
+        const codeFlagIdx = args.indexOf('--code');
+        const code = codeFlagIdx >= 0 ? (args[codeFlagIdx + 1] || '') : '';
+        if (!code) {
+          console.error('用法: node feishu-doc-client.js auth --code <oauth_code>');
+          process.exit(1);
+        }
+        const token = await authorizeWithCode(code, readPublishConfig());
+        console.log(JSON.stringify({ token: `${token.slice(0, 20)}...`, authorized: true }, null, 2));
+        break;
+      }
+
+      case 'uat':
       case 'tat':
-        const tat = await getTAT();
-        console.log(JSON.stringify({ token: tat.substring(0, 20) + '...', valid: true }, null, 2));
+        const uat = await getUserAccessToken();
+        console.log(JSON.stringify({ token: uat.substring(0, 20) + '...', valid: true, token_type: 'user_access_token' }, null, 2));
         break;
       
       case 'call':
@@ -1512,8 +1646,10 @@ async function main() {
 命令:
   list                    列出可用工具
   call <tool> [args]      调用指定工具
-  tat                     获取 TAT
-  uat                     检查 UAT 状态
+  auth-url                打印 OAuth 授权链接
+  auth                    使用 OAuth code 授权并缓存 UAT
+  uat                     获取 UAT（自动刷新）
+  tat                     兼容别名，等同于 uat
   upload-file             上传文件附件
   upload-image            上传图片
   get-media               获取文档中的媒体信息
@@ -1555,6 +1691,10 @@ if (require.main === module) {
 }
 
 module.exports = {
+  getUserAccessToken,
+  getOAuthAuthorizeUrl,
+  authorizeWithCode,
+  refreshUserAccessToken,
   getTAT,
   getTATByApiKey,
   callFeishuAPI,

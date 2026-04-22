@@ -2,4 +2,5 @@ node_modules/
 feishu-token.json
 publish-config.json
 .tat-cache.json
+.uat-cache.json
 .publish-state.json

@@ -1,6 +1,6 @@
 # publish-to-feishu
 
-将本地 Markdown（含相对路径图片）发布到飞书文档：支持新建与覆盖、图片占位与上传、配置与 TAT 缓存。
+将本地 Markdown（含相对路径图片）发布到飞书文档：支持新建与覆盖、图片占位与上传、OAuth 授权、UAT 自动刷新与缓存。
 
 ## 环境要求
 
@@ -72,17 +72,32 @@ npm install -g publish-to-feishu
    cp publish-config.example.json ~/.config/publish-to-feishu/publish-config.json
    ```
 
-2. 配置 `app_id`、`app_secret`、`default_folder_token`；可选 `tat_api_key`（或环境变量 `FEISHU_TAT_API_KEY`）。
+2. 配置 `app_id`、`app_secret`、`default_folder_token`；可选：
+   - `oauth_redirect_uri`（默认 `http://localhost:3000/callback`）
+   - `oauth_scopes`（空格或逗号分隔，通常可留空）
 
-3. 配置文件默认位置：
+3. 首次使用前完成 OAuth 授权（获取并缓存 `user_access_token`）：
+
+   ```bash
+   # 方式1（默认，推荐）：自动拉起浏览器 + 本地回调自动获取 code
+   publish-to-feishu auth
+
+   # 方式2（备用）：手动粘贴跳转后的回调 URL，自动提取 code
+   publish-to-feishu auth --manual-url "<callback_url>"
+
+   # 方式3（兼容）：直接传 code
+   publish-to-feishu auth --code <oauth_code>
+   ```
+
+4. 配置文件默认位置：
    - 当你在**仓库目录内**运行（例如 `node publish-to-feishu.js ...`），会优先读取当前目录下的 `publish-config.json`
    - 当你在**任意目录**运行全局命令（例如 `publish-to-feishu ...` 且当前目录没有 `publish-config.json`），默认读取/写入：
      - `~/.config/publish-to-feishu/publish-config.json`
-     - （缓存）`~/.config/publish-to-feishu/.tat-cache.json`
+    - （缓存）`~/.config/publish-to-feishu/.uat-cache.json`
      - （映射状态）`~/.config/publish-to-feishu/.publish-state.json`
    - 也可以通过环境变量 `XDG_CONFIG_HOME` 改变 `~/.config` 的基准目录
 
-4. 敏感文件已列入 `.gitignore`，请勿提交 `publish-config.json`、`.tat-cache.json`、`.publish-state.json`（以及全局配置目录下的同名文件）。
+5. 敏感文件已列入 `.gitignore`，请勿提交 `publish-config.json`、`.uat-cache.json`、`.publish-state.json`（以及全局配置目录下的同名文件）。
 
 ## 常用命令
 
@@ -95,6 +110,11 @@ publish-to-feishu export <doc_id> "./exports/酒店详情页.md"
 
 # 不传输出路径时，默认使用“飞书文档标题.md”
 publish-to-feishu export <doc_id>
+
+# OAuth 授权（首次必做）
+publish-to-feishu auth
+publish-to-feishu auth --manual-url "http://localhost:3000/callback?code=xxx&state=yyy"
+publish-to-feishu auth --code <oauth_code>
 
 # 仅校验、不写入飞书
 publish-to-feishu --dry-run "sample/酒店详情页.md"

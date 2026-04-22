@@ -20,8 +20,13 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const http = require('http');
+const readline = require('readline');
+const { spawn } = require('child_process');
 const {
   createDoc,
+  authorizeWithCode: clientAuthorizeWithCode,
+  getOAuthAuthorizeUrl: clientGetOAuthAuthorizeUrl,
   getDocumentTitle: clientGetDocumentTitle,
   convertMarkdownToBlocks: clientConvertMarkdownToBlocks,
   insertDescendants: clientInsertDescendants,
@@ -197,6 +202,98 @@ function validateInitializedConfig(config) {
 function parseOptionValue(args, optionName) {
   const idx = args.indexOf(optionName);
   return idx >= 0 ? (args[idx + 1] || '') : '';
+}
+
+function openBrowser(url) {
+  try {
+    if (process.platform === 'darwin') {
+      const p = spawn('open', [url], { detached: true, stdio: 'ignore' });
+      p.unref();
+      return true;
+    }
+    if (process.platform === 'win32') {
+      const p = spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' });
+      p.unref();
+      return true;
+    }
+    const p = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+    p.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function extractCodeFromUrlInput(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return '';
+  if (/^[A-Za-z0-9._-]+$/.test(raw) && !raw.includes('http')) return raw;
+
+  try {
+    const parsed = new URL(raw);
+    return parsed.searchParams.get('code') || '';
+  } catch {
+    const queryPart = raw.includes('?') ? raw.slice(raw.indexOf('?') + 1) : raw;
+    const params = new URLSearchParams(queryPart);
+    return params.get('code') || '';
+  }
+}
+
+function promptInput(question) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(question, (answer) => {
+      rl.close();
+      resolve(answer);
+    });
+  });
+}
+
+function waitForOAuthCodeFromCallback({ expectedState = '', timeoutMs = 120000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      try {
+        const reqUrl = new URL(req.url || '/', 'http://localhost:3000');
+        if (reqUrl.pathname !== '/callback') {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Not Found');
+          return;
+        }
+
+        const code = reqUrl.searchParams.get('code') || '';
+        const state = reqUrl.searchParams.get('state') || '';
+        if (!code) {
+          res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Missing code');
+          return;
+        }
+        if (expectedState && state && state !== expectedState) {
+          res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Invalid state');
+          return;
+        }
+
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<html><body><h3>OAuth 授权成功，可以关闭此页面。</h3></body></html>');
+        clearTimeout(timer);
+        server.close(() => resolve(code));
+      } catch (e) {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Internal Error');
+      }
+    });
+
+    server.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+
+    const timer = setTimeout(() => {
+      server.close(() => reject(new Error('等待 OAuth 回调超时')));
+    }, timeoutMs);
+
+    server.listen(3000, '127.0.0.1');
+  });
 }
 
 // ============ 飞书 API ============
@@ -801,6 +898,78 @@ async function publish(markdownContent, title, sourceDir, imageRefs, placeholder
 function main() {
   const args = process.argv.slice(2);
 
+  if (args[0] === 'auth') {
+    const config = readPublishConfig();
+    if (!config?.app_id || !config?.app_secret) {
+      console.error('❌ 未检测到 app_id/app_secret，请先执行 config 初始化。');
+      process.exit(1);
+    }
+
+    const codeIdx = args.indexOf('--code');
+    const code = codeIdx >= 0 ? (args[codeIdx + 1] || '') : '';
+    const manualUrlIdx = args.indexOf('--manual-url');
+    const manualUrl = manualUrlIdx >= 0 ? (args[manualUrlIdx + 1] || '') : '';
+    if (!code) {
+      const state = `publish-to-feishu-${Date.now()}`;
+      const authUrl = clientGetOAuthAuthorizeUrl(config, state);
+      const codeFromManualUrl = extractCodeFromUrlInput(manualUrl);
+      if (codeFromManualUrl) {
+        clientAuthorizeWithCode(codeFromManualUrl, config).then(() => {
+          console.log('✅ OAuth 授权成功（手动录入回调 URL），user_access_token 已缓存。');
+        }).catch((err) => {
+          const detail = err?.stack || err?.message || JSON.stringify(err);
+          console.error(`❌ OAuth 授权失败: ${detail}`);
+          process.exit(1);
+        });
+        return;
+      }
+
+      // 默认自动模式：打开浏览器并等待本地回调
+      console.log('🔐 正在启动 OAuth 自动授权...');
+      console.log(`回调地址: ${config.oauth_redirect_uri || 'http://localhost:3000/callback'}`);
+      console.log(`授权链接: ${authUrl}`);
+
+      const opened = openBrowser(authUrl);
+      if (!opened) {
+        console.warn('⚠️ 未能自动打开浏览器，请手动打开上述授权链接。');
+      }
+
+      (async () => {
+        try {
+          const capturedCode = await waitForOAuthCodeFromCallback({ expectedState: state, timeoutMs: 120000 });
+          await clientAuthorizeWithCode(capturedCode, config);
+          console.log('✅ OAuth 授权成功（自动回调），user_access_token 已缓存。');
+          return;
+        } catch (e) {
+          console.warn(`⚠️ 自动回调获取 code 失败：${e.message}`);
+        }
+
+        // 备用手动模式：粘贴回调 URL，自动提取 code
+        const pasted = await promptInput('请粘贴授权回调后的完整 URL（或直接粘贴 code）: ');
+        const fallbackCode = extractCodeFromUrlInput(pasted);
+        if (!fallbackCode) {
+          throw new Error('未能从输入中提取 code，请重试并粘贴完整回调 URL。');
+        }
+        await clientAuthorizeWithCode(fallbackCode, config);
+        console.log('✅ OAuth 授权成功（手动录入），user_access_token 已缓存。');
+      })().catch((err) => {
+        const detail = err?.stack || err?.message || JSON.stringify(err);
+        console.error(`❌ OAuth 授权失败: ${detail}`);
+        process.exit(1);
+      });
+      return;
+    }
+
+    clientAuthorizeWithCode(code, config).then(() => {
+      console.log('✅ OAuth 授权成功（--code），user_access_token 已缓存。');
+    }).catch((err) => {
+      const detail = err?.stack || err?.message || JSON.stringify(err);
+      console.error(`❌ OAuth 授权失败: ${detail}`);
+      process.exit(1);
+    });
+    return;
+  }
+
   if (args[0] === 'export') {
     const docId = args[1] || '';
     const outputFile = args[2] || '';
@@ -844,7 +1013,7 @@ function main() {
   }
 
   if (args[0] === 'config') {
-    const CONFIG_FLAGS = new Set(['--app-id', '--app-secret', '--default-folder-token', '--help', '-h']);
+    const CONFIG_FLAGS = new Set(['--app-id', '--app-secret', '--default-folder-token', '--oauth-redirect-uri', '--oauth-scopes', '--help', '-h']);
     const readOptionalFlagValueStrict = (flag) => {
       const idx = args.indexOf(flag);
       if (idx < 0) return null;
@@ -861,8 +1030,10 @@ function main() {
     const appId = readOptionalFlagValueStrict('--app-id');
     const appSecret = readOptionalFlagValueStrict('--app-secret');
     const folderToken = readOptionalFlagValueStrict('--default-folder-token');
+    const oauthRedirectUri = readOptionalFlagValueStrict('--oauth-redirect-uri');
+    const oauthScopes = readOptionalFlagValueStrict('--oauth-scopes');
 
-    if (appId === null && appSecret === null && folderToken === null) {
+    if (appId === null && appSecret === null && folderToken === null && oauthRedirectUri === null && oauthScopes === null) {
       console.log(JSON.stringify(current, null, 2));
       return;
     }
@@ -874,6 +1045,8 @@ function main() {
       next.default_folder_token = folderToken;
       delete next.folder_token;
     }
+    if (oauthRedirectUri !== null) next.oauth_redirect_uri = oauthRedirectUri;
+    if (oauthScopes !== null) next.oauth_scopes = oauthScopes;
 
     writePublishConfig(next);
     console.log(`✅ 配置已写入: ${PUBLISH_CONFIG_PATH}`);
@@ -884,6 +1057,7 @@ function main() {
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
     console.log(`
 用法: publish-to-feishu <markdown文件> [选项]
+      publish-to-feishu auth [--code <oauth_code>] [--manual-url <callback_url>]
       publish-to-feishu export <doc-id> [output.md]
       publish-to-feishu config [选项]
 
@@ -897,6 +1071,8 @@ config 子命令选项:
   --app-id <id>          (config 子命令) 设置 Feishu app_id
   --app-secret <secret>  (config 子命令) 设置 Feishu app_secret
   --default-folder-token <token> (config 子命令) 设置默认发布文件夹 token
+  --oauth-redirect-uri <uri> (config 子命令) 设置 OAuth redirect_uri（默认 http://localhost:3000/callback）
+  --oauth-scopes <scopes> (config 子命令) 设置 OAuth scope（空格或逗号分隔）
 
 export 子命令:
   export <doc-id> [output.md]  导出飞书文档为本地 Markdown（图片下载到同目录 assets/）
@@ -904,9 +1080,17 @@ export 子命令:
                               文末自动追加: <!-- feishu-doc-id: <doc-id> -->
                               空 block 与段落间距会按 Markdown 规则自动规范化
 
+auth 子命令:
+  auth                        默认自动模式：打开授权页并监听本地回调 http://localhost:3000/callback
+  auth --manual-url <url>     备用手动模式：粘贴回调 URL，自动提取 code 后授权
+  auth --code <oauth_code>    直接使用 code 授权（兼容模式）
+
 示例:
   publish-to-feishu config --app-id cli_xxx --app-secret xxx --default-folder-token fldcnxxx
   publish-to-feishu config
+  publish-to-feishu auth
+  publish-to-feishu auth --manual-url "http://localhost:3000/callback?code=xxx&state=yyy"
+  publish-to-feishu auth --code xxxxx
   publish-to-feishu export doxcnxxxx
   (cd sample && publish-to-feishu export doxcnxxxx)
   publish-to-feishu export doxcnxxxx ./exports/文档.md

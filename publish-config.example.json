@@ -1,5 +1,7 @@
 {
   "app_id": "cli_xxxxxxxxxxxxxxxxx",
   "app_secret": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-  "default_folder_token": "fldcnxxxxxxxxxxxxxxxx"
+  "default_folder_token": "fldcnxxxxxxxxxxxxxxxx",
+  "oauth_redirect_uri": "http://localhost:3000/callback",
+  "oauth_scopes": ""
 }
