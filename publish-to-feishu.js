@@ -333,11 +333,12 @@ function sanitizeTableMergeInfo(block) {
   if (!block || typeof block !== 'object') return block;
 
   const copy = { ...block };
-  if (copy.table?.property?.merge_info) {
+  if (copy.table?.property) {
     copy.table = {
       ...copy.table,
       property: {
-        ...copy.table.property
+        ...copy.table.property,
+        header_row: true
       }
     };
     delete copy.table.property.merge_info;
