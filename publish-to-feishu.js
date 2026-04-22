@@ -51,7 +51,6 @@ function resolveConfigBaseDir() {
 
 const CONFIG_BASE_DIR = resolveConfigBaseDir();
 const PUBLISH_CONFIG_PATH = path.join(CONFIG_BASE_DIR, 'publish-config.json');
-const PUBLISH_STATE_PATH = path.join(CONFIG_BASE_DIR, '.publish-state.json');
 const DEFAULT_APP_ID = 'cli_a914ecd7df789cee';
 const DEFAULT_APP_SECRET = '';
 
@@ -194,20 +193,6 @@ function readPublishConfig() {
 function writePublishConfig(config) {
   ensureDirForFile(PUBLISH_CONFIG_PATH);
   fs.writeFileSync(PUBLISH_CONFIG_PATH, JSON.stringify(config, null, 2));
-}
-
-function readPublishState() {
-  try {
-    if (!fs.existsSync(PUBLISH_STATE_PATH)) return {};
-    return JSON.parse(fs.readFileSync(PUBLISH_STATE_PATH, 'utf8'));
-  } catch {
-    return {};
-  }
-}
-
-function writePublishState(state) {
-  ensureDirForFile(PUBLISH_STATE_PATH);
-  fs.writeFileSync(PUBLISH_STATE_PATH, JSON.stringify(state, null, 2));
 }
 
 function validateInitializedConfig(config) {
@@ -545,8 +530,9 @@ function renderInlineElements(elements = [], { forTable = false } = {}) {
   return elements.map((element) => {
     const mentionDoc = element?.mention_doc;
     if (mentionDoc) {
-      const title = safeLinkLabel(mentionDoc.title, mentionDoc.url);
-      const url = mentionDoc.url || '';
+      const rawUrl = mentionDoc.url || '';
+      const url = decodeURIComponent(rawUrl);
+      const title = safeLinkLabel(mentionDoc.title, url);
       return url ? `[${title}](${url})` : title;
     }
 
@@ -554,7 +540,8 @@ function renderInlineElements(elements = [], { forTable = false } = {}) {
     if (!run) return '';
 
     const style = run.text_element_style || {};
-    const link = style.link?.url;
+    const rawLink = style.link?.url;
+    const link = rawLink ? decodeURIComponent(rawLink) : null;
     const isBold = Boolean(style.bold);
     const isItalic = Boolean(style.italic);
     const isCode = Boolean(style.inline_code || style.code);
@@ -743,10 +730,24 @@ function renderDocBlocksToMarkdown(docId, blocks, imagePathByToken) {
       if (!text.trim() && !quotePrefix) return `${EMPTY_BLOCK_MARKER}\n`;
       return `${quotePrefix}${text}\n`;
     }
-    if (block.bullet) return `${quotePrefix}${'  '.repeat(depth)}- ${text}\n`;
+    if (block.bullet) {
+      let result = `${quotePrefix}${'  '.repeat(depth)}- ${text}\n`;
+      if (Array.isArray(block.children) && block.children.length > 0) {
+        for (const childId of block.children) {
+          result += renderBlock(childId, depth + 1, inQuote);
+        }
+      }
+      return result;
+    }
     if (block.ordered) {
       orderedCounter += 1;
-      return `${quotePrefix}${'  '.repeat(depth)}${orderedCounter}. ${text}\n`;
+      let result = `${quotePrefix}${'  '.repeat(depth)}${orderedCounter}. ${text}\n`;
+      if (Array.isArray(block.children) && block.children.length > 0) {
+        for (const childId of block.children) {
+          result += renderBlock(childId, depth + 1, inQuote);
+        }
+      }
+      return result;
     }
     if (block.quote) return `${quotePrefix || '> '}${text}\n`;
     if (block.quote_container) {
@@ -914,11 +915,6 @@ async function publish(markdownContent, title, sourceDir, imageRefs, placeholder
   console.log(`📊 图片: ${uploaded}/${totalImages}`);
 
   // 记录 markdown -> doc_id 的映射：无论是新建还是通过 --doc-id 覆盖
-  if (sourceKey) {
-    const state = readPublishState();
-    state[sourceKey] = { doc_id: docId, updated_at: Date.now() };
-    writePublishState(state);
-  }
   return docId;
 }
 
@@ -1152,8 +1148,7 @@ auth 子命令:
                : explicitTitleShort !== null ? explicitTitleShort
                : path.basename(filePath, path.extname(filePath));
   const sourceKey = path.resolve(filePath);
-  const state = readPublishState();
-  let existingDocId = docIdIdx >= 0 ? explicitDocId : (state[sourceKey]?.doc_id || '');
+  let existingDocId = docIdIdx >= 0 ? explicitDocId : '';
   const explicitFolderToken = readOptionalFlagValueStrict('--folder-token');
 
   const config = readPublishConfig();

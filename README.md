@@ -95,10 +95,9 @@ npm install -g publish-to-feishu
    - 当你在**任意目录**运行全局命令（例如 `publish-to-feishu ...` 且当前目录没有 `publish-config.json`），默认读取/写入：
      - `~/.config/publish-to-feishu/publish-config.json`
     - （缓存）`~/.config/publish-to-feishu/.uat-cache.json`
-     - （映射状态）`~/.config/publish-to-feishu/.publish-state.json`
    - 也可以通过环境变量 `XDG_CONFIG_HOME` 改变 `~/.config` 的基准目录
 
-5. 敏感文件已列入 `.gitignore`，请勿提交 `publish-config.json`、`.uat-cache.json`、`.publish-state.json`（以及全局配置目录下的同名文件）。
+5. 敏感文件已列入 `.gitignore`，请勿提交 `publish-config.json`、`.uat-cache.json`（以及全局配置目录下的同名文件）。
 
 ## 常用命令
 
