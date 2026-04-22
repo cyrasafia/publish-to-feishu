@@ -74,8 +74,6 @@ npm install -g publish-to-feishu
 
 2. 配置 `default_folder_token`；可选：
    - `app_id`、`app_secret`（不配置时使用内置默认值；配置后优先使用用户值）
-   - `oauth_redirect_uri`（默认 `http://localhost:3000/callback`）
-   - `oauth_scopes`（空格或逗号分隔。留空时使用内置默认 scope：`docx:document docx:document.block:convert drive:drive offline_access`）
 
 3. 首次使用前完成 OAuth 授权（获取并缓存 `user_access_token`）：
 
@@ -88,7 +86,12 @@ npm install -g publish-to-feishu
 
    # 方式3（兼容）：直接传 code
    publish-to-feishu auth --code <oauth_code>
+
+   # 可选：自定义本次授权的 redirect_uri 或 scope
+   publish-to-feishu auth --oauth-redirect-uri "https://myapp.com/callback" --oauth-scopes "docx:document offline_access"
    ```
+
+   `--oauth-redirect-uri` 和 `--oauth-scopes` 仅对当次授权生效，不会持久化到配置文件。
 
 4. 配置文件默认位置：
    - 当你在**仓库目录内**运行（例如 `node publish-to-feishu.js ...`），会优先读取当前目录下的 `publish-config.json`
@@ -115,6 +118,7 @@ publish-to-feishu export <doc_id>
 publish-to-feishu auth
 publish-to-feishu auth --manual-url "http://localhost:3000/callback?code=xxx&state=yyy"
 publish-to-feishu auth --code <oauth_code>
+publish-to-feishu auth --oauth-redirect-uri "https://myapp.com/callback" --oauth-scopes "docx:document offline_access"
 
 # 仅校验、不写入飞书
 publish-to-feishu --dry-run "sample/酒店详情页.md"
@@ -125,9 +129,9 @@ publish-to-feishu --doc-id <doc_id> "sample/酒店详情页.md"
 # 指定父文件夹（新建时）
 publish-to-feishu --folder-token <folder_token> "sample/酒店详情页.md"
 
-# 初始化/查看配置向导
+# 初始化/查看配置
 publish-to-feishu config
-publish-to-feishu config --set-app-id ...
+publish-to-feishu config --app-id <id> --app-secret <secret> --default-folder-token <token>
 ```
 
 子命令 `config` 的专用参数见：`publish-to-feishu config --help`。
