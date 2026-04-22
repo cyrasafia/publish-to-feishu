@@ -78,12 +78,8 @@ function writeUatCache(cache) {
   } catch (_) {}
 }
 
-function getOAuthRedirectUri(config = {}) {
-  return config.oauth_redirect_uri || 'http://localhost:3000/callback';
-}
-
-function parseOAuthScopes(config = {}) {
-  const raw = String(config.oauth_scopes || '').trim();
+function parseOAuthScopes(scopesStr) {
+  const raw = String(scopesStr || '').trim();
   const parsed = raw
     .split(/[,\s]+/)
     .map(s => s.trim())
@@ -92,17 +88,18 @@ function parseOAuthScopes(config = {}) {
   return Array.from(new Set(scopes)).join(' ');
 }
 
-function getOAuthAuthorizeUrl(config = readPublishConfig(), state = '') {
+function getOAuthAuthorizeUrl(config = readPublishConfig(), state = '', overrides = {}) {
   if (!config.app_id) {
     throw new Error('缺少 app_id，无法生成 OAuth 授权链接');
   }
+  const redirectUri = overrides.redirect_uri || 'http://localhost:3000/callback';
   const params = new URLSearchParams({
     app_id: String(config.app_id),
-    redirect_uri: getOAuthRedirectUri(config),
+    redirect_uri: redirectUri,
     response_type: 'code',
     state: state || `publish-to-feishu-${Date.now()}`
   });
-  const scopes = parseOAuthScopes(config);
+  const scopes = parseOAuthScopes(overrides.scopes || '');
   if (scopes) params.set('scope', scopes);
   // 授权页官方域名为 accounts.feishu.cn（open.feishu.cn 也可跳转，但此处使用官方示例域名）
   params.delete('app_id');
@@ -129,7 +126,7 @@ function formatOAuthError(result = {}) {
     .join(', ') || JSON.stringify(result);
 }
 
-async function exchangeCodeForUserToken(code, config = readPublishConfig()) {
+async function exchangeCodeForUserToken(code, config = readPublishConfig(), redirectUri = 'http://localhost:3000/callback') {
   if (!config.app_id || !config.app_secret) {
     throw new Error('缺少 app_id/app_secret，无法进行 OAuth 授权换取 token');
   }
@@ -141,7 +138,7 @@ async function exchangeCodeForUserToken(code, config = readPublishConfig()) {
     code: String(code),
     client_id: String(config.app_id),
     client_secret: String(config.app_secret),
-    redirect_uri: getOAuthRedirectUri(config)
+    redirect_uri: redirectUri
   };
   const result = await httpsRequest({
     hostname: 'open.feishu.cn',
@@ -206,8 +203,8 @@ function persistUserToken(tokenData) {
   });
 }
 
-async function authorizeWithCode(code, config = readPublishConfig()) {
-  const tokenData = await exchangeCodeForUserToken(code, config);
+async function authorizeWithCode(code, config = readPublishConfig(), redirectUri = 'http://localhost:3000/callback') {
+  const tokenData = await exchangeCodeForUserToken(code, config, redirectUri);
   persistUserToken(tokenData);
   return tokenData.access_token;
 }

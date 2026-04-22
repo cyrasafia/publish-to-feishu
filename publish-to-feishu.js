@@ -940,16 +940,33 @@ function main() {
       process.exit(1);
     }
 
-    const codeIdx = args.indexOf('--code');
-    const code = codeIdx >= 0 ? (args[codeIdx + 1] || '') : '';
-    const manualUrlIdx = args.indexOf('--manual-url');
-    const manualUrl = manualUrlIdx >= 0 ? (args[manualUrlIdx + 1] || '') : '';
+    const AUTH_FLAGS = new Set(['--code', '--manual-url', '--oauth-redirect-uri', '--oauth-scopes']);
+    const readAuthFlagValue = (flag) => {
+      const idx = args.indexOf(flag);
+      if (idx < 0) return null;
+      const value = args[idx + 1];
+      if (value === undefined || String(value).trim() === '' || AUTH_FLAGS.has(String(value))) {
+        console.error(`❌ 参数解析失败: ${flag} 需要一个有效值。`);
+        process.exit(1);
+      }
+      return String(value);
+    };
+
+    const code = readAuthFlagValue('--code');
+    const manualUrl = readAuthFlagValue('--manual-url');
+    const oauthRedirectUri = readAuthFlagValue('--oauth-redirect-uri');
+    const oauthScopes = readAuthFlagValue('--oauth-scopes');
+    const redirectUri = oauthRedirectUri || 'http://localhost:3000/callback';
+    const authOverrides = {};
+    if (oauthRedirectUri) authOverrides.redirect_uri = oauthRedirectUri;
+    if (oauthScopes) authOverrides.scopes = oauthScopes;
+
     if (!code) {
       const state = `publish-to-feishu-${Date.now()}`;
-      const authUrl = clientGetOAuthAuthorizeUrl(config, state);
+      const authUrl = clientGetOAuthAuthorizeUrl(config, state, authOverrides);
       const codeFromManualUrl = extractCodeFromUrlInput(manualUrl);
       if (codeFromManualUrl) {
-        clientAuthorizeWithCode(codeFromManualUrl, config).then(() => {
+        clientAuthorizeWithCode(codeFromManualUrl, config, redirectUri).then(() => {
           console.log('✅ OAuth 授权成功（手动录入回调 URL），user_access_token 已缓存。');
         }).catch((err) => {
           const detail = err?.stack || err?.message || JSON.stringify(err);
@@ -973,7 +990,7 @@ function main() {
       (async () => {
         try {
           const capturedCode = await waitForOAuthCodeFromCallback({ expectedState: state, timeoutMs: 120000 });
-          await clientAuthorizeWithCode(capturedCode, config);
+          await clientAuthorizeWithCode(capturedCode, config, redirectUri);
           console.log('✅ OAuth 授权成功（自动回调），user_access_token 已缓存。');
           return;
         } catch (e) {
@@ -987,7 +1004,7 @@ function main() {
       return;
     }
 
-    clientAuthorizeWithCode(code, config).then(() => {
+    clientAuthorizeWithCode(code, config, redirectUri).then(() => {
       console.log('✅ OAuth 授权成功（--code），user_access_token 已缓存。');
     }).catch((err) => {
       const detail = err?.stack || err?.message || JSON.stringify(err);
@@ -1035,7 +1052,7 @@ function main() {
   }
 
   if (args[0] === 'config') {
-    const CONFIG_FLAGS = new Set(['--app-id', '--app-secret', '--default-folder-token', '--oauth-redirect-uri', '--oauth-scopes', '--help', '-h']);
+    const CONFIG_FLAGS = new Set(['--app-id', '--app-secret', '--default-folder-token', '--help', '-h']);
     const readOptionalFlagValueStrict = (flag) => {
       const idx = args.indexOf(flag);
       if (idx < 0) return null;
@@ -1052,10 +1069,8 @@ function main() {
     const appId = readOptionalFlagValueStrict('--app-id');
     const appSecret = readOptionalFlagValueStrict('--app-secret');
     const folderToken = readOptionalFlagValueStrict('--default-folder-token');
-    const oauthRedirectUri = readOptionalFlagValueStrict('--oauth-redirect-uri');
-    const oauthScopes = readOptionalFlagValueStrict('--oauth-scopes');
 
-    if (appId === null && appSecret === null && folderToken === null && oauthRedirectUri === null && oauthScopes === null) {
+    if (appId === null && appSecret === null && folderToken === null) {
       console.log(JSON.stringify(maskConfigSecrets(current), null, 2));
       return;
     }
@@ -1067,8 +1082,6 @@ function main() {
       next.default_folder_token = folderToken;
       delete next.folder_token;
     }
-    if (oauthRedirectUri !== null) next.oauth_redirect_uri = oauthRedirectUri;
-    if (oauthScopes !== null) next.oauth_scopes = oauthScopes;
 
     writePublishConfig(next);
     console.log(`✅ 配置已写入: ${PUBLISH_CONFIG_PATH}`);
@@ -1079,7 +1092,7 @@ function main() {
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
     console.log(`
 用法: publish-to-feishu <markdown文件> [选项]
-      publish-to-feishu auth [--code <oauth_code>] [--manual-url <callback_url>]
+      publish-to-feishu auth [--code <oauth_code>] [--manual-url <callback_url>] [--oauth-redirect-uri <uri>] [--oauth-scopes <scopes>]
       publish-to-feishu export <doc-id> [output.md]
       publish-to-feishu config [选项]
 
@@ -1093,8 +1106,6 @@ config 子命令选项:
   --app-id <id>          (config 子命令) 设置 Feishu app_id
   --app-secret <secret>  (config 子命令) 设置 Feishu app_secret
   --default-folder-token <token> (config 子命令) 设置默认发布文件夹 token
-  --oauth-redirect-uri <uri> (config 子命令) 设置 OAuth redirect_uri（默认 http://localhost:3000/callback）
-  --oauth-scopes <scopes> (config 子命令) 设置 OAuth scope（空格或逗号分隔）
 
 export 子命令:
   export <doc-id> [output.md]  导出飞书文档为本地 Markdown（图片下载到同目录 assets/）
@@ -1106,6 +1117,8 @@ auth 子命令:
   auth                        默认自动模式：打开授权页并监听本地回调 http://localhost:3000/callback
   auth --manual-url <url>     备用手动模式：粘贴回调 URL，自动提取 code 后授权
   auth --code <oauth_code>    直接使用 code 授权（兼容模式）
+  auth --oauth-redirect-uri <uri>  本次授权使用的 redirect_uri（默认 http://localhost:3000/callback）
+  auth --oauth-scopes <scopes>      本次授权使用的 scope（空格或逗号分隔，默认使用内置 scope）
 
 示例:
   publish-to-feishu config --app-id cli_xxx --app-secret xxx --default-folder-token fldcnxxx
@@ -1113,6 +1126,7 @@ auth 子命令:
   publish-to-feishu auth
   publish-to-feishu auth --manual-url "http://localhost:3000/callback?code=xxx&state=yyy"
   publish-to-feishu auth --code xxxxx
+  publish-to-feishu auth --oauth-redirect-uri "https://myapp.com/callback" --oauth-scopes "docx:document offline_access"
   publish-to-feishu export doxcnxxxx
   (cd sample && publish-to-feishu export doxcnxxxx)
   publish-to-feishu export doxcnxxxx ./exports/文档.md
