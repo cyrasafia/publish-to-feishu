@@ -75,7 +75,7 @@ npm install -g publish-to-feishu
 2. 配置 `default_folder_token`；可选：
    - `app_id`、`app_secret`（不配置时使用内置默认值；配置后优先使用用户值）
    - `oauth_redirect_uri`（默认 `http://localhost:3000/callback`）
-   - `oauth_scopes`（空格或逗号分隔，通常可留空）
+   - `oauth_scopes`（空格或逗号分隔。留空时使用内置默认 scope：`docx:document docx:document.block:convert drive:drive offline_access`）
 
 3. 首次使用前完成 OAuth 授权（获取并缓存 `user_access_token`）：
 

@@ -32,6 +32,12 @@ const PUBLISH_CONFIG_PATH = path.join(CONFIG_BASE_DIR, 'publish-config.json');
 const UAT_CACHE_PATH = path.join(CONFIG_BASE_DIR, '.uat-cache.json');
 const DEFAULT_APP_ID = 'cli_a914ecd7df789cee';
 const DEFAULT_APP_SECRET = '';
+const DEFAULT_OAUTH_SCOPES = [
+  'docx:document',
+  'docx:document.block:convert',
+  'drive:drive',
+  'offline_access'
+];
 // ============ Token Management ============
 
 function readPublishConfig() {
@@ -78,12 +84,12 @@ function getOAuthRedirectUri(config = {}) {
 
 function parseOAuthScopes(config = {}) {
   const raw = String(config.oauth_scopes || '').trim();
-  if (!raw) return '';
-  return raw
+  const parsed = raw
     .split(/[,\s]+/)
     .map(s => s.trim())
-    .filter(Boolean)
-    .join(' ');
+    .filter(Boolean);
+  const scopes = parsed.length > 0 ? parsed : DEFAULT_OAUTH_SCOPES;
+  return Array.from(new Set(scopes)).join(' ');
 }
 
 function getOAuthAuthorizeUrl(config = readPublishConfig(), state = '') {
@@ -98,7 +104,10 @@ function getOAuthAuthorizeUrl(config = readPublishConfig(), state = '') {
   });
   const scopes = parseOAuthScopes(config);
   if (scopes) params.set('scope', scopes);
-  return `https://open.feishu.cn/open-apis/authen/v1/authorize?${params.toString()}`;
+  // 授权页官方域名为 accounts.feishu.cn（open.feishu.cn 也可跳转，但此处使用官方示例域名）
+  params.delete('app_id');
+  params.set('client_id', String(config.app_id));
+  return `https://accounts.feishu.cn/open-apis/authen/v1/authorize?${params.toString()}`;
 }
 
 function normalizeTokenPayload(result = {}) {
@@ -108,6 +117,16 @@ function normalizeTokenPayload(result = {}) {
     refresh_token: payload.refresh_token || '',
     expires_in: Number(payload.expires_in || payload.expire || 0)
   };
+}
+
+function formatOAuthError(result = {}) {
+  const code = result?.code;
+  const msg = result?.msg || result?.message || '';
+  const error = result?.error || '';
+  const errorDescription = result?.error_description || '';
+  return [code !== undefined ? `code=${code}` : '', msg && `msg=${msg}`, error && `error=${error}`, errorDescription && `error_description=${errorDescription}`]
+    .filter(Boolean)
+    .join(', ') || JSON.stringify(result);
 }
 
 async function exchangeCodeForUserToken(code, config = readPublishConfig()) {
@@ -120,8 +139,8 @@ async function exchangeCodeForUserToken(code, config = readPublishConfig()) {
   const requestBody = {
     grant_type: 'authorization_code',
     code: String(code),
-    app_id: String(config.app_id),
-    app_secret: String(config.app_secret),
+    client_id: String(config.app_id),
+    client_secret: String(config.app_secret),
     redirect_uri: getOAuthRedirectUri(config)
   };
   const result = await httpsRequest({
@@ -132,7 +151,7 @@ async function exchangeCodeForUserToken(code, config = readPublishConfig()) {
   }, JSON.stringify(requestBody));
 
   if (result.code !== 0) {
-    throw new Error(`OAuth code 换取 user_access_token 失败: ${result.msg || 'unknown error'}`);
+    throw new Error(`OAuth code 换取 user_access_token 失败: ${formatOAuthError(result)}`);
   }
 
   const tokenData = normalizeTokenPayload(result);
@@ -153,8 +172,8 @@ async function refreshUserAccessToken(refreshToken, config = readPublishConfig()
   const requestBody = {
     grant_type: 'refresh_token',
     refresh_token: String(refreshToken),
-    app_id: String(config.app_id),
-    app_secret: String(config.app_secret)
+    client_id: String(config.app_id),
+    client_secret: String(config.app_secret)
   };
   const result = await httpsRequest({
     hostname: 'open.feishu.cn',
@@ -164,7 +183,7 @@ async function refreshUserAccessToken(refreshToken, config = readPublishConfig()
   }, JSON.stringify(requestBody));
 
   if (result.code !== 0) {
-    throw new Error(`刷新 user_access_token 失败: ${result.msg || 'unknown error'}`);
+    throw new Error(`刷新 user_access_token 失败: ${formatOAuthError(result)}`);
   }
 
   const tokenData = normalizeTokenPayload(result);
@@ -224,12 +243,6 @@ async function getUserAccessToken() {
   );
 }
 
-// 兼容旧命名，避免外部调用断裂
-async function getTAT() { return getUserAccessToken(); }
-async function getTATByApiKey() {
-  throw new Error('已切换为 user_access_token 模式，不再支持 tenant_access_token。');
-}
-
 // ============ HTTP Client ============
 
 async function httpsRequest(options, postData = null) {
@@ -252,8 +265,6 @@ async function httpsRequest(options, postData = null) {
     req.end();
   });
 }
-
-// getTAT defined above
 
 // ============ Feishu API Client ============
 
@@ -676,7 +687,7 @@ async function uploadImageMaterialToBlock(docId, blockId, imagePath, width = 600
   if (!fs.existsSync(imagePath)) {
     throw new Error(`图片不存在: ${imagePath}`);
   }
-  const token = await getTAT();
+  const token = await getUserAccessToken();
   const fileName = path.basename(imagePath);
   const fileBuffer = fs.readFileSync(imagePath);
   const form = new FormData();
@@ -982,7 +993,7 @@ async function getMediaInfo(docId) {
 }
 
 async function downloadMedia(fileToken, savePath) {
-  const token = await getTAT();
+  const token = await getUserAccessToken();
 
   function streamToFile(response, targetPath) {
     return new Promise((resolve, reject) => {
@@ -1061,7 +1072,7 @@ async function uploadFileToDoc(docId, filePath, fileName = null) {
   
   console.error(`📎 上传文件: ${actualFileName} (${(fileSize / 1024).toFixed(2)} KB)`);
   
-  const token = await getTAT();
+  const token = await getUserAccessToken();
   
   // Step 1: 创建 File block
   console.error('  Step 1/3: 创建 File block...');
@@ -1154,7 +1165,7 @@ async function uploadImageToDoc(docId, imagePath, index = -1, width = 600, align
   
   console.error(`🖼️ 上传图片: ${fileName} (${(fileSize / 1024).toFixed(2)} KB)`);
   
-  const token = await getTAT();
+  const token = await getUserAccessToken();
   let imageBlockId = null;
   
   try {
@@ -1356,11 +1367,6 @@ async function main() {
       }
 
       case 'uat':
-      case 'tat':
-        const uat = await getUserAccessToken();
-        console.log(JSON.stringify({ token: uat.substring(0, 20) + '...', valid: true, token_type: 'user_access_token' }, null, 2));
-        break;
-      
       case 'call':
         const toolName = args[1];
         if (!toolName) {
@@ -1664,7 +1670,6 @@ async function main() {
   auth-url                打印 OAuth 授权链接
   auth                    使用 OAuth code 授权并缓存 UAT
   uat                     获取 UAT（自动刷新）
-  tat                     兼容别名，等同于 uat
   upload-file             上传文件附件
   upload-image            上传图片
   get-media               获取文档中的媒体信息
@@ -1710,8 +1715,6 @@ module.exports = {
   getOAuthAuthorizeUrl,
   authorizeWithCode,
   refreshUserAccessToken,
-  getTAT,
-  getTATByApiKey,
   callFeishuAPI,
   createDoc,
   getDocumentTitle,

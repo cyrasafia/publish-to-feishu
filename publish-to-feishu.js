@@ -254,18 +254,21 @@ function extractCodeFromUrlInput(input) {
   }
 }
 
-function promptInput(question) {
-  return new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(question, (answer) => {
-      rl.close();
-      resolve(answer);
-    });
-  });
-}
-
 function waitForOAuthCodeFromCallback({ expectedState = '', timeoutMs = 120000 } = {}) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let rl;
+
+    const finish = (err, code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { server.close(); } catch {}
+      try { rl?.close(); } catch {}
+      if (err) reject(err);
+      else resolve(code);
+    };
+
     const server = http.createServer((req, res) => {
       try {
         const reqUrl = new URL(req.url || '/', 'http://localhost:3000');
@@ -290,8 +293,7 @@ function waitForOAuthCodeFromCallback({ expectedState = '', timeoutMs = 120000 }
 
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end('<html><body><h3>OAuth 授权成功，可以关闭此页面。</h3></body></html>');
-        clearTimeout(timer);
-        server.close(() => resolve(code));
+        finish(null, code);
       } catch (e) {
         res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Internal Error');
@@ -299,15 +301,27 @@ function waitForOAuthCodeFromCallback({ expectedState = '', timeoutMs = 120000 }
     });
 
     server.on('error', (err) => {
-      clearTimeout(timer);
-      reject(err);
+      finish(err);
     });
 
     const timer = setTimeout(() => {
-      server.close(() => reject(new Error('等待 OAuth 回调超时')));
+      finish(new Error('等待 OAuth 回调超时'));
     }, timeoutMs);
 
     server.listen(3000, '127.0.0.1');
+
+    rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    console.log('⌨️ 若操作完成后未自动授权成功，请手动粘贴跳转后的链接或Code：');
+    rl.on('line', (answer) => {
+      const code = extractCodeFromUrlInput(answer);
+      if (!code) {
+        if (!settled) {
+          console.log('⚠️ 输入中未提取到 code，继续等待浏览器回调...');
+        }
+        return;
+      }
+      finish(null, code);
+    });
   });
 }
 
@@ -941,8 +955,9 @@ function main() {
 
       // 默认自动模式：打开浏览器并等待本地回调
       console.log('🔐 正在启动 OAuth 自动授权...');
-      console.log(`回调地址: ${config.oauth_redirect_uri || 'http://localhost:3000/callback'}`);
-      console.log(`授权链接: ${authUrl}`);
+      console.log('🌐 浏览器已尝试自动打开授权页，请在授权页完成授权操作。');
+      console.log(`🔗 若浏览器未自动打开，请手动复制以下链接到浏览器中授权：${authUrl}`);
+      console.log('⏳ 正在等待授权回调...');
 
       const opened = openBrowser(authUrl);
       if (!opened) {
@@ -956,17 +971,8 @@ function main() {
           console.log('✅ OAuth 授权成功（自动回调），user_access_token 已缓存。');
           return;
         } catch (e) {
-          console.warn(`⚠️ 自动回调获取 code 失败：${e.message}`);
+          console.warn(`⚠️ 获取 code 失败：${e.message}`);
         }
-
-        // 备用手动模式：粘贴回调 URL，自动提取 code
-        const pasted = await promptInput('请粘贴授权回调后的完整 URL（或直接粘贴 code）: ');
-        const fallbackCode = extractCodeFromUrlInput(pasted);
-        if (!fallbackCode) {
-          throw new Error('未能从输入中提取 code，请重试并粘贴完整回调 URL。');
-        }
-        await clientAuthorizeWithCode(fallbackCode, config);
-        console.log('✅ OAuth 授权成功（手动录入），user_access_token 已缓存。');
       })().catch((err) => {
         const detail = err?.stack || err?.message || JSON.stringify(err);
         console.error(`❌ OAuth 授权失败: ${detail}`);
