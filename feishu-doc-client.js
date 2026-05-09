@@ -624,6 +624,20 @@ function extractShareUrlFromObject(value) {
 }
 
 async function getDocumentShareUrl(docId) {
+  // 优先尝试通过 doc token 反查 wiki 节点，命中则返回 wiki 链接
+  const wikiFromDocResult = await callFeishuAPI('GET', '/wiki/v2/spaces/get_node', null, false, {
+    token: String(docId),
+    obj_type: 'docx'
+  });
+  if (wikiFromDocResult.code === 0) {
+    const nodeToken = String(
+      wikiFromDocResult.data?.node?.node_token ||
+      wikiFromDocResult.data?.node_token ||
+      ''
+    ).trim();
+    if (nodeToken) return buildWikiUrl(nodeToken);
+  }
+
   const directResult = await callFeishuAPI('GET', `/docx/v1/documents/${docId}`, null, false);
   if (directResult.code === 0) {
     const directUrl = extractShareUrlFromObject(directResult.data || {});

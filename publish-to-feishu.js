@@ -280,6 +280,30 @@ function describePublishTarget(target) {
   return JSON.stringify(target);
 }
 
+async function resolveExistingDocTarget(existingId) {
+  const raw = String(existingId || '').trim();
+  if (!raw) return { docId: '', shareUrl: '' };
+
+  try {
+    const node = await getWikiNode(raw);
+    const objToken = String(node?.obj_token || '').trim();
+    const nodeToken = String(node?.node_token || raw).trim();
+    if (objToken) {
+      return {
+        docId: objToken,
+        shareUrl: `https://www.feishu.cn/wiki/${nodeToken}`
+      };
+    }
+  } catch {
+    // 不是 wiki 节点 token 时按 docx 文档 ID 处理
+  }
+
+  return {
+    docId: raw,
+    shareUrl: await getDocumentShareUrl(raw)
+  };
+}
+
 async function resolvePublishTarget({
   publishPathValue = '',
   explicitFolderToken = null,
@@ -943,8 +967,11 @@ async function publish(markdownContent, title, sourceDir, imageRefs, placeholder
   let docId = existingDocId;
   let shareUrl = '';
   if (docId) {
+    const resolved = await resolveExistingDocTarget(docId);
+    docId = resolved.docId;
+    shareUrl = resolved.shareUrl;
     await clearDocumentContent(docId);
-    shareUrl = await getDocumentShareUrl(docId);
+    if (!shareUrl) shareUrl = await getDocumentShareUrl(docId);
     console.log(`✅ 已清空文档内容: ${docId}`);
     console.log(`   ${shareUrl}`);
   } else {
