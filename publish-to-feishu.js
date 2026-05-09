@@ -36,6 +36,7 @@ const {
   clearDocumentContent: clientClearDocumentContent,
   getBlockData: clientGetBlockData,
   createImageBlockAt: clientCreateImageBlockAt,
+  createChildrenBlocks: clientCreateChildrenBlocks,
   deleteChildByIndex: clientDeleteChildByIndex,
   uploadImageMaterialToBlock: clientUploadImageMaterialToBlock,
   listBlocks: clientListBlocks,
@@ -136,6 +137,76 @@ function replaceImagesWithPlaceholders(content) {
     return `\n${token}\n`;
   });
   return { content: replaced, imageRefs, placeholders };
+}
+
+function parseSpecialQuoteBlocks(content) {
+  const lines = String(content || '').split('\n');
+  const out = [];
+  const blocks = [];
+  let i = 0;
+  let seq = 0;
+
+  const quoteLineRe = /^\s*>\s?(.*)$/;
+  const unorderedRe = /^[-*+]\s+(.+)$/;
+  const orderedRe = /^\d+\.\s+(.+)$/;
+  const imageLineRe = /^!\[[^\]]*\]\(([^)]+)\)\s*$/;
+
+  while (i < lines.length) {
+    if (!quoteLineRe.test(lines[i])) {
+      out.push(lines[i]);
+      i++;
+      continue;
+    }
+
+    const group = [];
+    let hasSpecial = false;
+    while (i < lines.length && quoteLineRe.test(lines[i])) {
+      const body = lines[i].replace(quoteLineRe, '$1');
+      group.push(body);
+      if (unorderedRe.test(body.trim()) || orderedRe.test(body.trim()) || imageLineRe.test(body.trim())) {
+        hasSpecial = true;
+      }
+      i++;
+    }
+
+    if (!hasSpecial) {
+      for (const line of group) out.push(`> ${line}`.trimEnd());
+      continue;
+    }
+
+    const marker = `FEISHU_SPECIAL_QUOTE_BLOCK_${seq++}`;
+    const items = [];
+    for (const raw of group) {
+      const line = raw.trim();
+      if (!line) continue;
+      const imageMatch = line.match(imageLineRe);
+      if (imageMatch) {
+        const imagePathRaw = imageMatch[1] || '';
+        const imagePath = imagePathRaw.replace(/\s+["'][^"']*["']\s*$/, '').trim();
+        items.push({ type: 'image', file: imagePath });
+        continue;
+      }
+      const unorderedMatch = line.match(unorderedRe);
+      if (unorderedMatch) {
+        items.push({ type: 'bullet', text: unorderedMatch[1].trim() });
+        continue;
+      }
+      const orderedMatch = line.match(orderedRe);
+      if (orderedMatch) {
+        items.push({ type: 'ordered', text: orderedMatch[1].trim() });
+        continue;
+      }
+      items.push({ type: 'quote', text: line });
+    }
+
+    blocks.push({ marker, items });
+    out.push(marker);
+  }
+
+  return {
+    content: out.join('\n'),
+    blocks
+  };
 }
 
 function parseMarkdownSegments(content) {
@@ -312,6 +383,89 @@ function isMissingDocumentError(error) {
     message.includes('文档不存在') ||
     message.includes('获取文档根块失败')
   );
+}
+
+async function applySpecialQuoteBlocks(docId, descendants, blockIdRelation, specialQuoteBlocks, sourceDir) {
+  if (!Array.isArray(specialQuoteBlocks) || specialQuoteBlocks.length === 0) return;
+
+  const markerToTempId = new Map();
+  for (const block of descendants) {
+    const text = extractBlockText(block).trim();
+    if (text.startsWith('FEISHU_SPECIAL_QUOTE_BLOCK_')) {
+      markerToTempId.set(text, block.block_id);
+    }
+  }
+
+  for (const special of specialQuoteBlocks) {
+    let stage = 'resolve-placeholder';
+    let debugParent = '';
+    const tempId = markerToTempId.get(special.marker);
+    const realId = tempId ? blockIdRelation.get(tempId) : '';
+    if (!realId) continue;
+    try {
+      stage = 'load-placeholder-block';
+      const placeholderBlock = await getBlock(docId, realId);
+      const parentId = placeholderBlock.parent_id;
+      stage = 'load-parent-block';
+      const parentBlock = await getBlock(docId, parentId);
+      const placeholderIndex = (parentBlock.children || []).indexOf(realId);
+      if (placeholderIndex < 0) continue;
+
+      stage = 'create-quote-container';
+      const created = await createChildrenBlocks(docId, parentId, placeholderIndex, [{ block_type: 34, quote_container: {} }]);
+      const quoteContainerRootId = created?.[0]?.block_id || '';
+      if (!quoteContainerRootId) continue;
+      debugParent = quoteContainerRootId;
+
+      // quote_container 默认会生成一个空文本子块；先移除避免顶部多空行
+      stage = 'cleanup-default-quote-child';
+      await deleteChildByIndex(docId, quoteContainerRootId, 0);
+
+      for (const item of special.items) {
+        if (item.type === 'image') {
+          stage = 'append-quote-image';
+          const imagePath = path.resolve(sourceDir, decodeURIComponent(item.file || ''));
+          if (!fs.existsSync(imagePath)) continue;
+          const size = getDisplaySize(imagePath, 600);
+          const imageBlockId = await createImageBlockAt(docId, quoteContainerRootId, -1, size.width, size.height);
+          await uploadImageMaterialToBlock(docId, imageBlockId, imagePath, size.width, 1, size.height);
+          continue;
+        }
+
+        const text = String(item.text || '').trim();
+        if (!text) continue;
+        const elements = [{ text_run: { content: text } }];
+        if (item.type === 'bullet') {
+          stage = 'append-quote-bullet';
+          await createChildrenBlocks(docId, quoteContainerRootId, -1, [{ block_type: 12, bullet: { elements } }]);
+        } else if (item.type === 'ordered') {
+          stage = 'append-quote-ordered';
+          await createChildrenBlocks(docId, quoteContainerRootId, -1, [{ block_type: 13, ordered: { elements } }]);
+        } else {
+          stage = 'append-quote-text';
+          await createChildrenBlocks(docId, quoteContainerRootId, -1, [{ block_type: 2, text: { elements } }]);
+        }
+      }
+
+      // 某些情况下引用容器会再次自动补一个空文本子块，发布后再清理一次
+      stage = 'cleanup-leading-empty-after-append';
+      for (let guard = 0; guard < 3; guard++) {
+        const quoteRoot = await getBlock(docId, quoteContainerRootId);
+        const firstChildId = quoteRoot?.children?.[0];
+        if (!firstChildId) break;
+        const firstChild = await getBlock(docId, firstChildId);
+        const firstText = extractBlockText(firstChild).trim();
+        const hasNoChildren = !Array.isArray(firstChild?.children) || firstChild.children.length === 0;
+        if (firstText || !hasNoChildren) break;
+        await deleteChildByIndex(docId, quoteContainerRootId, 0);
+      }
+
+      stage = 'delete-placeholder';
+      await deleteChildByIndex(docId, parentId, placeholderIndex + 1);
+    } catch (e) {
+      throw new Error(`处理引用特殊块失败(${special.marker}, stage=${stage}, parent=${debugParent}): ${e.message}`);
+    }
+  }
 }
 
 async function resolvePublishTarget({
@@ -615,6 +769,23 @@ function getDisplaySize(imagePath, maxWidth = 600) {
 
 async function createImageBlockAt(docId, parentId, index, width, height) {
   return clientCreateImageBlockAt(docId, parentId, index, width, height);
+}
+
+async function createChildrenBlocks(docId, parentId, index, children) {
+  const RETRIES = 3;
+  let lastError;
+  for (let i = 0; i < RETRIES; i++) {
+    try {
+      return await clientCreateChildrenBlocks(docId, parentId, index, children);
+    } catch (e) {
+      lastError = e;
+      const msg = String(e?.message || e || '');
+      const retryable = msg.includes('解析响应失败') || msg.includes('timeout') || msg.includes('timed out');
+      if (!retryable || i === RETRIES - 1) break;
+      await new Promise((r) => setTimeout(r, 200 * (i + 1)));
+    }
+  }
+  throw lastError;
 }
 
 async function deleteChildByIndex(docId, parentId, index) {
@@ -972,7 +1143,7 @@ async function exportDocToMarkdown(docId, outputPath) {
 
 // ============ 发布逻辑 ============
 
-async function publish(markdownContent, title, sourceDir, imageRefs, placeholders, existingDocId = '', publishTarget = DEFAULT_PUBLISH_TARGET, sourceKey = '') {
+async function publish(markdownContent, title, sourceDir, imageRefs, placeholders, existingDocId = '', publishTarget = DEFAULT_PUBLISH_TARGET, sourceKey = '', specialQuoteBlocks = []) {
   // Step 1: 创建空文档或覆盖已有文档
   let docId = existingDocId;
   let shareUrl = '';
@@ -1025,6 +1196,8 @@ async function publish(markdownContent, title, sourceDir, imageRefs, placeholder
     blockIdRelation = await insertDescendants(docId, first_level_block_ids, descendants);
     console.log(`  🧱 ✅ 已插入 ${descendants.length} 个嵌套块`);
   }
+
+  await applySpecialQuoteBlocks(docId, descendants, blockIdRelation, specialQuoteBlocks, sourceDir);
 
   // Step 3: 按占位符原位插图（创建图片块 -> 上传素材 -> 删除占位块）
   const totalImages = imageRefs.length;
@@ -1353,7 +1526,8 @@ auth 子命令:
   let content = markdownWithoutDocIdComment;
   content = stripH1(content);
   content = normalizeObsidianImages(content);
-  const transformed = replaceImagesWithPlaceholders(content);
+  const specialQuoteParsed = parseSpecialQuoteBlocks(content);
+  const transformed = replaceImagesWithPlaceholders(specialQuoteParsed.content);
 
   const imageRefs = transformed.imageRefs.length > 0 ? transformed.imageRefs : parseImageReferences(content);
   const publishContent = transformed.content;
@@ -1411,7 +1585,7 @@ auth 子命令:
     config,
     fetchWikiNode: true
   }).then((target) => {
-    return publish(publishContent, title, sourceDir, imageRefs, transformed.placeholders, existingDocId, target, sourceKey);
+    return publish(publishContent, title, sourceDir, imageRefs, transformed.placeholders, existingDocId, target, sourceKey, specialQuoteParsed.blocks);
   }).then((publishedDocId) => {
     // 发布成功后：把 doc-id 写回本地 markdown（追加到最后一行注释）
     if (sourceKey) {

@@ -250,6 +250,12 @@ async function httpsRequest(options, postData = null) {
       res.on('data', chunk => data += chunk);
       res.on('end', () => {
         try {
+          if (!String(data || '').trim()) {
+            if ((res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300) {
+              resolve({ code: 0, msg: 'success', data: {} });
+              return;
+            }
+          }
           resolve(JSON.parse(data));
         } catch (e) {
           reject(new Error(`解析响应失败: ${data}`));
@@ -792,6 +798,15 @@ async function createImageBlockAt(docId, parentId, index, width, height) {
   const blockId = result.data?.children?.[0]?.block_id || result.data?.children?.[0]?.children?.[0];
   if (!blockId) throw new Error('创建图片块后未返回 block_id');
   return blockId;
+}
+
+async function createChildrenBlocks(docId, parentId, index, children = []) {
+  const result = await callFeishuAPI('POST', `/docx/v1/documents/${docId}/blocks/${parentId}/children`, {
+    index,
+    children
+  }, false);
+  if (result.code !== 0) throw new Error(`创建子块失败: ${result.msg}`);
+  return result.data?.children || [];
 }
 
 async function deleteChildByIndex(docId, parentId, index) {
@@ -1849,6 +1864,7 @@ module.exports = {
   clearDocumentContent,
   getBlockData,
   createImageBlockAt,
+  createChildrenBlocks,
   deleteChildByIndex,
   uploadImageMaterialToBlock,
   listBlocks,
