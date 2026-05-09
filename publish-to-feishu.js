@@ -1281,8 +1281,6 @@ auth 子命令:
   publish-to-feishu 协作文档/权限系统1.0.md --publish-path "drive:fldcnxxxx"
   publish-to-feishu 协作文档/权限系统1.0.md --publish-path "wiki-root:7354839001"
   publish-to-feishu 协作文档/权限系统1.0.md --publish-path "wiki-under:wikcnxxxx"
-  # 兼容旧用法（已废弃）
-  publish-to-feishu 协作文档/权限系统1.0.md --folder-token fldcnxxxx
   publish-to-feishu 协作文档/权限系统1.0.md --dry-run
 `);
     process.exit(0);
