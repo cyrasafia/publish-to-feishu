@@ -36,6 +36,7 @@ const DEFAULT_OAUTH_SCOPES = [
   'docx:document',
   'docx:document.block:convert',
   'drive:drive',
+  'wiki:wiki',
   'offline_access'
 ];
 // ============ Token Management ============
@@ -581,12 +582,82 @@ async function searchDoc(query, useUAT = true, extraParams = {}) {
   return result.data;
 }
 
+function buildCreateDocPayload(title, folderToken = '') {
+  const payload = { title };
+  if (String(folderToken || '').trim()) {
+    payload.folder_token = String(folderToken).trim();
+  }
+  return payload;
+}
+
+function fallbackDocUrl(docId) {
+  return `https://www.feishu.cn/docx/${docId}`;
+}
+
+function buildWikiUrl(nodeToken) {
+  return `https://www.feishu.cn/wiki/${nodeToken}`;
+}
+
+function extractShareUrlFromObject(value) {
+  if (!value || typeof value !== 'object') return '';
+  const keys = [
+    'url',
+    'open_url',
+    'share_url',
+    'permanent_url',
+    'doc_url',
+    'document_url',
+    'wiki_url',
+    'obj_url'
+  ];
+  for (const key of keys) {
+    const maybe = value[key];
+    if (typeof maybe === 'string' && /^https?:\/\//.test(maybe)) {
+      return maybe;
+    }
+  }
+  for (const nested of Object.values(value)) {
+    const hit = extractShareUrlFromObject(nested);
+    if (hit) return hit;
+  }
+  return '';
+}
+
+async function getDocumentShareUrl(docId) {
+  const directResult = await callFeishuAPI('GET', `/docx/v1/documents/${docId}`, null, false);
+  if (directResult.code === 0) {
+    const directUrl = extractShareUrlFromObject(directResult.data || {});
+    if (directUrl) return directUrl;
+  }
+
+  // 兜底：通过文档搜索获取可访问 URL（兼容文档可能位于 Wiki 的情况）
+  const searchResult = await callFeishuAPI('POST', '/search/v2/doc_wiki/search', {
+    query: String(docId),
+    page_size: 20
+  }, true);
+  if (searchResult.code === 0) {
+    const items = searchResult.data?.items || [];
+    for (const item of items) {
+      const objToken =
+        item?.node?.obj_token ||
+        item?.obj_token ||
+        item?.document?.document_id ||
+        item?.document_id;
+      if (String(objToken || '') === String(docId)) {
+        const matchedUrl = extractShareUrlFromObject(item);
+        if (matchedUrl) return matchedUrl;
+      }
+    }
+    const firstUrl = extractShareUrlFromObject(searchResult.data || {});
+    if (firstUrl) return firstUrl;
+  }
+
+  return fallbackDocUrl(docId);
+}
+
 async function createDoc(title, markdown = '', folderToken = '') {
   // 创建文档
-  const createResult = await callFeishuAPI('POST', '/docx/v1/documents', {
-    title,
-    folder_token: folderToken
-  }, false);
+  const createResult = await callFeishuAPI('POST', '/docx/v1/documents', buildCreateDocPayload(title, folderToken), false);
   
   if (createResult.code !== 0) {
     return { error: createResult.msg };
@@ -608,7 +679,44 @@ async function createDoc(title, markdown = '', folderToken = '') {
   return {
     doc_id: docId,
     title,
-    url: `https://www.feishu.cn/docx/${docId}`
+    url: await getDocumentShareUrl(docId)
+  };
+}
+
+async function getWikiNode(nodeToken) {
+  const result = await callFeishuAPI('GET', '/wiki/v2/spaces/get_node', null, false, {
+    token: nodeToken
+  });
+  if (result.code !== 0) {
+    throw new Error(`获取 Wiki 节点失败: ${result.msg}`);
+  }
+  return result.data?.node || result.data || {};
+}
+
+async function createWikiDocxNode({ spaceId, parentNodeToken = '', title = '' }) {
+  const payload = {
+    obj_type: 'docx',
+    node_type: 'origin'
+  };
+  if (String(parentNodeToken || '').trim()) payload.parent_node_token = String(parentNodeToken).trim();
+  if (String(title || '').trim()) payload.title = String(title).trim();
+
+  const result = await callFeishuAPI('POST', `/wiki/v2/spaces/${encodeURIComponent(spaceId)}/nodes`, payload, false);
+  if (result.code !== 0) {
+    throw new Error(`创建 Wiki 节点失败: ${result.msg}`);
+  }
+
+  const node = result.data?.node || {};
+  const docId = node.obj_token || '';
+  if (!docId) {
+    throw new Error('创建 Wiki 节点失败: 返回中缺少 obj_token');
+  }
+
+  return {
+    doc_id: docId,
+    node_token: node.node_token || '',
+    title: node.title || title,
+    url: node.node_token ? buildWikiUrl(node.node_token) : await getDocumentShareUrl(docId)
   };
 }
 
@@ -726,7 +834,7 @@ async function fetchDoc(docId) {
     doc_id: docId,
     markdown,
     total_blocks: blocks.length,
-    url: `https://www.feishu.cn/docx/${docId}`
+    url: await getDocumentShareUrl(docId)
   };
 }
 
@@ -1713,7 +1821,14 @@ module.exports = {
   authorizeWithCode,
   refreshUserAccessToken,
   callFeishuAPI,
+  buildCreateDocPayload,
+  extractShareUrlFromObject,
+  fallbackDocUrl,
+  buildWikiUrl,
+  getDocumentShareUrl,
   createDoc,
+  getWikiNode,
+  createWikiDocxNode,
   getDocumentTitle,
   convertMarkdownToBlocks,
   insertDescendants,

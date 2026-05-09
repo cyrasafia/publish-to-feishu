@@ -1,6 +1,6 @@
 # publish-to-feishu
 
-将本地 Markdown（含相对路径图片）发布到飞书文档：支持新建与覆盖、图片占位与上传、OAuth 授权、UAT 自动刷新与缓存。
+将本地 Markdown（含相对路径图片）发布到飞书文档：支持新建与覆盖、图片占位与上传、OAuth 授权、UAT 自动刷新与缓存。支持发布到云盘文件夹、Wiki 根目录、Wiki 指定页面下。
 
 ## 环境要求
 
@@ -72,7 +72,12 @@ npm install -g publish-to-feishu
    cp publish-config.example.json ~/.config/publish-to-feishu/publish-config.json
    ```
 
-2. 配置 `default_folder_token`；可选：
+2. 配置默认发布位置（可选，推荐）：
+   - `default_publish_path`：默认发布路径（优先级高于 `default_folder_token`）
+     - `drive:<folder_token>`：发布到云盘文件夹
+     - `wiki-root:<space_id>`：发布到指定 Wiki 空间根目录
+     - `wiki-under:<node_token>`：发布到指定 Wiki 页面下
+   - `default_folder_token`：**已废弃**，仅兼容旧逻辑；未设置 `default_publish_path` 时才会使用
    - `app_id`、`app_secret`（不配置时使用内置默认值；配置后优先使用用户值）
 
 3. 首次使用前完成 OAuth 授权（获取并缓存 `user_access_token`）：
@@ -126,12 +131,21 @@ publish-to-feishu --dry-run "sample/酒店详情页.md"
 # 指定目标文档（覆盖）
 publish-to-feishu --doc-id <doc_id> "sample/酒店详情页.md"
 
-# 指定父文件夹（新建时）
+# 指定发布路径（新建时，优先于 --folder-token）
+publish-to-feishu --publish-path "drive:<folder_token>" "sample/酒店详情页.md"
+publish-to-feishu --publish-path "wiki-root:<space_id>" "sample/酒店详情页.md"
+publish-to-feishu --publish-path "wiki-under:<node_token>" "sample/酒店详情页.md"
+
+# 兼容旧用法（已废弃）
 publish-to-feishu --folder-token <folder_token> "sample/酒店详情页.md"
 
 # 初始化/查看配置
 publish-to-feishu config
-publish-to-feishu config --app-id <id> --app-secret <secret> --default-folder-token <token>
+publish-to-feishu config --default-publish-path "wiki-under:<node_token>"
+publish-to-feishu config --app-id <id> --app-secret <secret> --default-publish-path "drive:<folder_token>"
+
+# 兼容旧用法（已废弃）
+publish-to-feishu config --default-folder-token <token>
 ```
 
 子命令 `config` 的专用参数见：`publish-to-feishu config --help`。
@@ -161,6 +175,24 @@ publish-to-feishu export <doc_id> [output.md]
 下次再发布时：
 - 若你未显式传 `--doc-id`，会优先从该注释读取 `doc_id`（因此即使文件被移动/复制也能正确覆盖同一飞书文档）。
 - 在实际发布（convert）前会自动移除这条尾部注释，避免它进入飞书正文。
+
+## 发布路径与优先级
+
+- 新增 `--publish-path` 参数，支持：
+  - `drive:<folder_token>`
+  - `wiki-root:<space_id>`
+  - `wiki-under:<node_token>`
+- `--folder-token` 已废弃，仅保留兼容；推荐统一使用 `--publish-path`
+- 参数优先级：
+  1. `--publish-path`
+  2. `publish-config.json` 中 `default_publish_path`
+  3. 兼容旧逻辑（已废弃）：`--folder-token` / `default_folder_token`
+- 默认行为（兼容）：
+  - 当既未指定 `publish-path`，也未指定 `folder_token`，且配置里无默认值时，自动发布到「我的文档库（Wiki）根目录」。
+  - 实现上直接调用 `space_id=my_library` 创建 Wiki 节点，无需额外配置空间 ID。
+- 返回链接：
+  - 发布完成后优先通过接口查询可访问分享地址；
+  - 若查询失败，自动回退为 `https://www.feishu.cn/docx/<doc_id>`。
 
 ## Cursor Rule 配置
 

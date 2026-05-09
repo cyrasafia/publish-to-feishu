@@ -1,7 +1,9 @@
 {
   "app_id": "cli_xxxxxxxxxxxxxxxxx",
   "app_secret": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-  "default_folder_token": "fldcnxxxxxxxxxxxxxxxx",
+  "default_publish_path": "drive:fldcnxxxxxxxxxxxxxxxx",
+  "default_folder_token": "",
+  "_deprecated_note_default_folder_token": "deprecated: please use default_publish_path",
   "oauth_redirect_uri": "http://localhost:3000/callback",
   "oauth_scopes": ""
 }

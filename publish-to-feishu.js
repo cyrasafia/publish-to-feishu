@@ -25,6 +25,9 @@ const readline = require('readline');
 const { spawn } = require('child_process');
 const {
   createDoc,
+  createWikiDocxNode,
+  getWikiNode,
+  getDocumentShareUrl,
   authorizeWithCode: clientAuthorizeWithCode,
   getOAuthAuthorizeUrl: clientGetOAuthAuthorizeUrl,
   getDocumentTitle: clientGetDocumentTitle,
@@ -65,6 +68,7 @@ const IMAGE_PATTERN = /!\[\[([^\]]+\.(?:png|jpe?g|gif|webp|bmp|svg))\]\]|!\[[^\]
 const OBSIDIAN_IMAGE_PATTERN = /!\[\[([^\]]+\.(?:png|jpe?g|gif|webp|bmp|svg))\]\]/gi;
 const FEISHU_DOC_ID_COMMENT_ANY_RE = /<!--\s*feishu-doc-id:\s*([A-Za-z0-9_-]+)\s*-->/g;
 const FEISHU_DOC_ID_COMMENT_PREFIX = '<!-- feishu-doc-id: ';
+const DEFAULT_PUBLISH_TARGET = { mode: 'drive', folderToken: '' };
 
 function extractDocIdFromMarkdown(markdownContent) {
   const matches = [...String(markdownContent || '').matchAll(FEISHU_DOC_ID_COMMENT_ANY_RE)];
@@ -212,6 +216,96 @@ function writePublishConfig(config) {
 function parseOptionValue(args, optionName) {
   const idx = args.indexOf(optionName);
   return idx >= 0 ? (args[idx + 1] || '') : '';
+}
+
+function parsePublishPath(rawPath) {
+  const value = String(rawPath || '').trim();
+  if (!value) return null;
+  if (value.startsWith('drive:')) {
+    const folderToken = value.slice('drive:'.length).trim();
+    if (!folderToken) throw new Error('publish-path 解析失败: drive: 后缺少 folder_token');
+    return { mode: 'drive', folderToken };
+  }
+  if (value.startsWith('wiki-root:')) {
+    const spaceId = value.slice('wiki-root:'.length).trim();
+    if (!spaceId) throw new Error('publish-path 解析失败: wiki-root: 后缺少 space_id');
+    return { mode: 'wiki', spaceId, parentNodeToken: '' };
+  }
+  if (value.startsWith('wiki-under:')) {
+    const nodeToken = value.slice('wiki-under:'.length).trim();
+    if (!nodeToken) throw new Error('publish-path 解析失败: wiki-under: 后缺少 node_token');
+    return { mode: 'wiki-under', nodeToken };
+  }
+  const fromUrl = extractWikiNodeTokenFromUrl(value);
+  if (fromUrl) {
+    return { mode: 'wiki-under', nodeToken: fromUrl };
+  }
+  throw new Error(`publish-path 解析失败: 不支持的路径格式 "${value}"`);
+}
+
+function extractWikiNodeTokenFromUrl(raw) {
+  try {
+    const parsed = new URL(String(raw || '').trim());
+    if (!/(\.|^)feishu\.cn$/i.test(parsed.hostname) && !/(\.|^)larksuite\.com$/i.test(parsed.hostname)) {
+      return '';
+    }
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    const idx = parts.findIndex((p) => p === 'wiki');
+    if (idx >= 0 && parts[idx + 1]) return parts[idx + 1];
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function resolvePublishPathFromInputs(explicitPublishPath, config = {}) {
+  if (explicitPublishPath !== null) return explicitPublishPath;
+  const configPath = String(config.default_publish_path || '').trim();
+  return configPath || '';
+}
+
+function describePublishTarget(target) {
+  if (!target) return '未指定（默认逻辑）';
+  if (target.mode === 'drive') {
+    return target.folderToken ? `云盘文件夹(${target.folderToken})` : '我的文档库根目录';
+  }
+  if (target.mode === 'wiki') {
+    return target.parentNodeToken
+      ? `Wiki 页面(${target.parentNodeToken})下`
+      : `Wiki 空间(${target.spaceId})根目录`;
+  }
+  if (target.mode === 'wiki-under') {
+    return `Wiki 页面(${target.nodeToken})下`;
+  }
+  return JSON.stringify(target);
+}
+
+async function resolvePublishTarget({
+  publishPathValue = '',
+  explicitFolderToken = null,
+  config = {},
+  fetchWikiNode = true
+}) {
+  const parsed = parsePublishPath(publishPathValue);
+  if (parsed) {
+    if (parsed.mode === 'wiki-under') {
+      if (!fetchWikiNode) return parsed;
+      const wikiNode = await getWikiNode(parsed.nodeToken);
+      const spaceId = wikiNode.space_id || '';
+      if (!spaceId) {
+        throw new Error(`无法从 Wiki 节点(${parsed.nodeToken})解析出 space_id`);
+      }
+      return { mode: 'wiki', spaceId, parentNodeToken: parsed.nodeToken };
+    }
+    return parsed;
+  }
+
+  const defaultFolderToken = String(config.default_folder_token || '').trim();
+  const folderToken = explicitFolderToken !== null ? explicitFolderToken : defaultFolderToken;
+  if (String(folderToken || '').trim()) {
+    return { mode: 'drive', folderToken: String(folderToken || '').trim() };
+  }
+  return { mode: 'wiki', spaceId: 'my_library', parentNodeToken: '' };
 }
 
 function openBrowser(url) {
@@ -837,28 +931,40 @@ async function exportDocToMarkdown(docId, outputPath) {
   return {
     docId,
     outputPath,
-    url: `https://www.feishu.cn/docx/${docId}`,
+    url: await getDocumentShareUrl(docId),
     imageCount: tokens.length
   };
 }
 
 // ============ 发布逻辑 ============
 
-async function publish(markdownContent, title, sourceDir, imageRefs, placeholders, existingDocId = '', folderToken = '', sourceKey = '') {
+async function publish(markdownContent, title, sourceDir, imageRefs, placeholders, existingDocId = '', publishTarget = DEFAULT_PUBLISH_TARGET, sourceKey = '') {
   // Step 1: 创建空文档或覆盖已有文档
   let docId = existingDocId;
+  let shareUrl = '';
   if (docId) {
     await clearDocumentContent(docId);
+    shareUrl = await getDocumentShareUrl(docId);
     console.log(`✅ 已清空文档内容: ${docId}`);
-    console.log(`   https://www.feishu.cn/docx/${docId}`);
+    console.log(`   ${shareUrl}`);
   } else {
-    const docResult = await createDoc(title, '', folderToken);
+    let docResult;
+    if (publishTarget?.mode === 'wiki') {
+      docResult = await createWikiDocxNode({
+        spaceId: publishTarget.spaceId,
+        parentNodeToken: publishTarget.parentNodeToken || '',
+        title
+      });
+    } else {
+      docResult = await createDoc(title, '', publishTarget?.folderToken || '');
+    }
     if (docResult?.error) {
       throw new Error(`创建文档失败: ${docResult.error}`);
     }
     docId = docResult?.doc_id || docResult?.data?.document?.document_id || docResult;
+    shareUrl = docResult?.url || await getDocumentShareUrl(docId);
     console.log(`✅ 文档已创建: ${docId}`);
-    console.log(`   ${docResult?.url || `https://www.feishu.cn/docx/${docId}`}`);
+    console.log(`   ${shareUrl}`);
   }
 
   // Step 2: convert 全量 Markdown 为文档块
@@ -922,7 +1028,8 @@ async function publish(markdownContent, title, sourceDir, imageRefs, placeholder
   }
 
   console.log(`\n${'='.repeat(50)}`);
-  console.log(`📄 https://www.feishu.cn/docx/${docId}`);
+  if (!shareUrl) shareUrl = await getDocumentShareUrl(docId);
+  console.log(`📄 ${shareUrl}`);
   console.log(`📊 图片: ${uploaded}/${totalImages}`);
 
   // 记录 markdown -> doc_id 的映射：无论是新建还是通过 --doc-id 覆盖
@@ -1053,7 +1160,7 @@ function main() {
   }
 
   if (args[0] === 'config') {
-    const CONFIG_FLAGS = new Set(['--app-id', '--app-secret', '--default-folder-token', '--help', '-h']);
+    const CONFIG_FLAGS = new Set(['--app-id', '--app-secret', '--default-folder-token', '--default-publish-path', '--help', '-h']);
     const readOptionalFlagValueStrict = (flag) => {
       const idx = args.indexOf(flag);
       if (idx < 0) return null;
@@ -1070,8 +1177,9 @@ function main() {
     const appId = readOptionalFlagValueStrict('--app-id');
     const appSecret = readOptionalFlagValueStrict('--app-secret');
     const folderToken = readOptionalFlagValueStrict('--default-folder-token');
+    const defaultPublishPath = readOptionalFlagValueStrict('--default-publish-path');
 
-    if (appId === null && appSecret === null && folderToken === null) {
+    if (appId === null && appSecret === null && folderToken === null && defaultPublishPath === null) {
       console.log(JSON.stringify(maskConfigSecrets(current), null, 2));
       return;
     }
@@ -1083,6 +1191,7 @@ function main() {
       next.default_folder_token = folderToken;
       delete next.folder_token;
     }
+    if (defaultPublishPath !== null) next.default_publish_path = defaultPublishPath;
 
     writePublishConfig(next);
     console.log(`✅ 配置已写入: ${PUBLISH_CONFIG_PATH}`);
@@ -1100,13 +1209,15 @@ function main() {
 主命令选项:
   --title, -t <标题>     文档标题（默认使用文件名）
   --doc-id <id>          指定要覆盖发布的文档 ID（优先级高于自动映射）
-  --folder-token <token> 创建文档时指定父文件夹 token（不传则用 publish-config.json 的 default_folder_token）
+  --publish-path <path>  推荐：发布路径，支持 drive:<folder_token> / wiki-root:<space_id> / wiki-under:<node_token>
+  --folder-token <token> [已废弃] 创建文档时指定父文件夹 token（仅兼容旧用法，建议改用 --publish-path）
   --dry-run              只解析不发布，显示段落结构
 
 config 子命令选项:
   --app-id <id>          (config 子命令) 设置 Feishu app_id
   --app-secret <secret>  (config 子命令) 设置 Feishu app_secret
-  --default-folder-token <token> (config 子命令) 设置默认发布文件夹 token
+  --default-publish-path <path> (config 子命令) 推荐：设置默认发布路径（优先级最高）
+  --default-folder-token <token> (config 子命令) [已废弃] 设置默认发布文件夹 token（仅兼容旧配置）
 
 export 子命令:
   export <doc-id> [output.md]  导出飞书文档为本地 Markdown（图片下载到同目录 assets/）
@@ -1122,7 +1233,8 @@ auth 子命令:
   auth --oauth-scopes <scopes>      本次授权使用的 scope（空格或逗号分隔，默认使用内置 scope）
 
 示例:
-  publish-to-feishu config --app-id cli_xxx --app-secret xxx --default-folder-token fldcnxxx
+  publish-to-feishu config --app-id cli_xxx --app-secret xxx --default-publish-path "drive:fldcnxxx"
+  publish-to-feishu config --default-publish-path "wiki-under:wikcnxxxx"
   publish-to-feishu config
   publish-to-feishu auth
   publish-to-feishu auth --manual-url "http://localhost:3000/callback?code=xxx&state=yyy"
@@ -1134,6 +1246,10 @@ auth 子命令:
   publish-to-feishu 协作文档/权限系统1.0.md
   publish-to-feishu 协作文档/权限系统1.0.md --title "权限系统 v2"
   publish-to-feishu 协作文档/权限系统1.0.md --doc-id doxcnxxxx
+  publish-to-feishu 协作文档/权限系统1.0.md --publish-path "drive:fldcnxxxx"
+  publish-to-feishu 协作文档/权限系统1.0.md --publish-path "wiki-root:7354839001"
+  publish-to-feishu 协作文档/权限系统1.0.md --publish-path "wiki-under:wikcnxxxx"
+  # 兼容旧用法（已废弃）
   publish-to-feishu 协作文档/权限系统1.0.md --folder-token fldcnxxxx
   publish-to-feishu 协作文档/权限系统1.0.md --dry-run
 `);
@@ -1141,13 +1257,10 @@ auth 子命令:
   }
 
   const filePath = path.resolve(args[0]);
-  const titleIdx = args.indexOf('--title');
-  const titleShortIdx = args.indexOf('-t');
   const docIdIdx = args.indexOf('--doc-id');
-  const folderTokenIdx = args.indexOf('--folder-token');
   const dryRun = args.includes('--dry-run');
 
-  const MAIN_FLAGS = new Set(['--title', '-t', '--doc-id', '--folder-token', '--dry-run', '--help', '-h', 'config']);
+  const MAIN_FLAGS = new Set(['--title', '-t', '--doc-id', '--folder-token', '--publish-path', '--dry-run', '--help', '-h', 'config']);
   const readOptionalFlagValueStrict = (flag) => {
     const idx = args.indexOf(flag);
     if (idx < 0) return null;
@@ -1170,11 +1283,10 @@ auth 子命令:
   const sourceKey = path.resolve(filePath);
   let existingDocId = docIdIdx >= 0 ? explicitDocId : '';
   const explicitFolderToken = readOptionalFlagValueStrict('--folder-token');
+  const explicitPublishPath = readOptionalFlagValueStrict('--publish-path');
 
   const config = readPublishConfig();
-
-  const defaultFolderToken = config.default_folder_token || '';
-  const folderToken = explicitFolderToken !== null ? explicitFolderToken : defaultFolderToken;
+  const effectivePublishPath = resolvePublishPathFromInputs(explicitPublishPath, config);
 
   if (!fs.existsSync(filePath)) {
     console.error(`❌ 文件不存在: ${filePath}`);
@@ -1202,16 +1314,48 @@ auth 子命令:
   console.log(`📄 文件: ${args[0]}`);
   console.log(`📝 标题: ${title}`);
   console.log(`📦 图片引用: ${imageCount} 张`);
+  if (effectivePublishPath) {
+    const parsed = parsePublishPath(effectivePublishPath);
+    console.log(`📍 发布路径: ${describePublishTarget(parsed)}`);
+  } else {
+    const folderTokenForDisplay = explicitFolderToken !== null
+      ? explicitFolderToken
+      : String(config.default_folder_token || '');
+    if (String(folderTokenForDisplay).trim()) {
+      console.log(`📍 发布位置: ${describePublishTarget({ mode: 'drive', folderToken: folderTokenForDisplay })}`);
+    } else {
+      console.log('📍 发布位置: 我的文档库（Wiki）根目录');
+    }
+  }
 
   if (dryRun) {
     console.log(`\n${'─'.repeat(50)}`);
     console.log('图片引用:');
     imageRefs.forEach((ref, i) => console.log(`  [${i}] ${ref.file} -> ${ref.token || 'N/A'}`));
+    if (effectivePublishPath) {
+      console.log(`发布目标: ${describePublishTarget(parsePublishPath(effectivePublishPath))}`);
+    } else {
+      const folderTokenForDisplay = explicitFolderToken !== null
+        ? explicitFolderToken
+        : String(config.default_folder_token || '');
+      if (String(folderTokenForDisplay).trim()) {
+        console.log(`发布目标: ${describePublishTarget({ mode: 'drive', folderToken: folderTokenForDisplay })}`);
+      } else {
+        console.log('发布目标: 我的文档库（Wiki）根目录');
+      }
+    }
     return;
   }
 
   console.log(`\n${'='.repeat(50)}`);
-  publish(publishContent, title, sourceDir, imageRefs, transformed.placeholders, existingDocId, folderToken, sourceKey).then((publishedDocId) => {
+  resolvePublishTarget({
+    publishPathValue: effectivePublishPath,
+    explicitFolderToken,
+    config,
+    fetchWikiNode: true
+  }).then((target) => {
+    return publish(publishContent, title, sourceDir, imageRefs, transformed.placeholders, existingDocId, target, sourceKey);
+  }).then((publishedDocId) => {
     // 发布成功后：把 doc-id 写回本地 markdown（追加到最后一行注释）
     if (sourceKey) {
       try {
@@ -1229,4 +1373,13 @@ auth 子命令:
   });
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  parsePublishPath,
+  resolvePublishPathFromInputs,
+  resolvePublishTarget,
+  extractWikiNodeTokenFromUrl
+};
