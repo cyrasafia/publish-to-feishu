@@ -1240,6 +1240,11 @@ function main() {
   --folder-token <token> [已废弃] 创建文档时指定父文件夹 token（仅兼容旧用法，建议改用 --publish-path）
   --dry-run              只解析不发布，显示段落结构
 
+覆盖发布规则:
+  - 当传入 --doc-id，或 Markdown 文末存在 <!-- feishu-doc-id: ... --> 时，执行“覆盖发布”
+  - 覆盖发布会忽略 --publish-path / --folder-token / default_publish_path / default_folder_token
+  - 仅在新建发布时，发布路径/位置参数才会生效
+
 config 子命令选项:
   --app-id <id>          (config 子命令) 设置 Feishu app_id
   --app-secret <secret>  (config 子命令) 设置 Feishu app_secret
@@ -1341,17 +1346,21 @@ auth 子命令:
   console.log(`📄 文件: ${args[0]}`);
   console.log(`📝 标题: ${title}`);
   console.log(`📦 图片引用: ${imageCount} 张`);
-  if (effectivePublishPath) {
-    const parsed = parsePublishPath(effectivePublishPath);
-    console.log(`📍 发布路径: ${describePublishTarget(parsed)}`);
+  if (existingDocId) {
+    console.log(`📍 发布方式: 覆盖已有文档 (${existingDocId})`);
   } else {
-    const folderTokenForDisplay = explicitFolderToken !== null
-      ? explicitFolderToken
-      : String(config.default_folder_token || '');
-    if (String(folderTokenForDisplay).trim()) {
-      console.log(`📍 发布位置: ${describePublishTarget({ mode: 'drive', folderToken: folderTokenForDisplay })}`);
+    if (effectivePublishPath) {
+      const parsed = parsePublishPath(effectivePublishPath);
+      console.log(`📍 发布路径: ${describePublishTarget(parsed)}`);
     } else {
-      console.log('📍 发布位置: 我的文档库（Wiki）根目录');
+      const folderTokenForDisplay = explicitFolderToken !== null
+        ? explicitFolderToken
+        : String(config.default_folder_token || '');
+      if (String(folderTokenForDisplay).trim()) {
+        console.log(`📍 发布位置: ${describePublishTarget({ mode: 'drive', folderToken: folderTokenForDisplay })}`);
+      } else {
+        console.log('📍 发布位置: 我的文档库（Wiki）根目录');
+      }
     }
   }
 
@@ -1359,16 +1368,20 @@ auth 子命令:
     console.log(`\n${'─'.repeat(50)}`);
     console.log('图片引用:');
     imageRefs.forEach((ref, i) => console.log(`  [${i}] ${ref.file} -> ${ref.token || 'N/A'}`));
-    if (effectivePublishPath) {
-      console.log(`发布目标: ${describePublishTarget(parsePublishPath(effectivePublishPath))}`);
+    if (existingDocId) {
+      console.log(`发布目标: 覆盖已有文档 (${existingDocId})`);
     } else {
-      const folderTokenForDisplay = explicitFolderToken !== null
-        ? explicitFolderToken
-        : String(config.default_folder_token || '');
-      if (String(folderTokenForDisplay).trim()) {
-        console.log(`发布目标: ${describePublishTarget({ mode: 'drive', folderToken: folderTokenForDisplay })}`);
+      if (effectivePublishPath) {
+        console.log(`发布目标: ${describePublishTarget(parsePublishPath(effectivePublishPath))}`);
       } else {
-        console.log('发布目标: 我的文档库（Wiki）根目录');
+        const folderTokenForDisplay = explicitFolderToken !== null
+          ? explicitFolderToken
+          : String(config.default_folder_token || '');
+        if (String(folderTokenForDisplay).trim()) {
+          console.log(`发布目标: ${describePublishTarget({ mode: 'drive', folderToken: folderTokenForDisplay })}`);
+        } else {
+          console.log('发布目标: 我的文档库（Wiki）根目录');
+        }
       }
     }
     return;

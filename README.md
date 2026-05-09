@@ -187,6 +187,10 @@ publish-to-feishu export <doc_id> [output.md]
   1. `--publish-path`
   2. `publish-config.json` 中 `default_publish_path`
   3. 兼容旧逻辑（已废弃）：`--folder-token` / `default_folder_token`
+- 覆盖发布优先级更高：
+  - 当传入 `--doc-id`，或 Markdown 文末存在 `<!-- feishu-doc-id: ... -->` 时，执行覆盖发布
+  - 覆盖发布会忽略发布路径相关配置：`--publish-path`、`--folder-token`、`default_publish_path`、`default_folder_token`
+  - 仅在新建发布时，发布路径/位置参数才会生效
 - 默认行为（兼容）：
   - 当既未指定 `publish-path`，也未指定 `folder_token`，且配置里无默认值时，自动发布到「我的文档库（Wiki）根目录」。
   - 实现上直接调用 `space_id=my_library` 创建 Wiki 节点，无需额外配置空间 ID。
