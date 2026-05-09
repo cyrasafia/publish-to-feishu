@@ -304,6 +304,16 @@ async function resolveExistingDocTarget(existingId) {
   };
 }
 
+function isMissingDocumentError(error) {
+  const message = String(error?.message || error || '').toLowerCase();
+  return (
+    message.includes('not found') ||
+    message.includes('document not found') ||
+    message.includes('文档不存在') ||
+    message.includes('获取文档根块失败')
+  );
+}
+
 async function resolvePublishTarget({
   publishPathValue = '',
   explicitFolderToken = null,
@@ -970,11 +980,20 @@ async function publish(markdownContent, title, sourceDir, imageRefs, placeholder
     const resolved = await resolveExistingDocTarget(docId);
     docId = resolved.docId;
     shareUrl = resolved.shareUrl;
-    await clearDocumentContent(docId);
-    if (!shareUrl) shareUrl = await getDocumentShareUrl(docId);
-    console.log(`✅ 已清空文档内容: ${docId}`);
-    console.log(`   ${shareUrl}`);
-  } else {
+    try {
+      await clearDocumentContent(docId);
+      if (!shareUrl) shareUrl = await getDocumentShareUrl(docId);
+      console.log(`✅ 已清空文档内容: ${docId}`);
+      console.log(`   ${shareUrl}`);
+    } catch (e) {
+      if (!isMissingDocumentError(e)) throw e;
+      console.warn(`⚠️ 覆盖目标文档不存在或已删除（${docId}），将自动改为新建发布。`);
+      docId = '';
+      shareUrl = '';
+    }
+  }
+
+  if (!docId) {
     let docResult;
     if (publishTarget?.mode === 'wiki') {
       docResult = await createWikiDocxNode({
