@@ -1,6 +1,13 @@
 # publish-to-feishu
 
-将本地 Markdown（含相对路径图片）发布到飞书文档：支持新建与覆盖、图片占位与上传、OAuth 授权、UAT 自动刷新与缓存。支持发布到云盘文件夹、Wiki 根目录、Wiki 指定页面下。
+将本地 Markdown（含相对路径图片）发布到飞书文档：支持新建与覆盖、图片占位与上传、OAuth 授权、UAT 自动刷新与缓存。支持发布到云盘文件夹、Wiki 根目录、Wiki 指定页面下。支持 [GitHub Alerts](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#alerts) 与飞书高亮块互转。
+
+## GitHub Alert 与飞书高亮块
+
+- **发布**：连续引用块的首行若为 `[!NOTE]`、`[!TIP]`、`[!IMPORTANT]`、`[!WARNING]`、`[!CAUTION]`（不区分大小写），会转为飞书文档中的**高亮块**（callout），正文支持常见 Markdown（含列表、图片等）。
+- **标题**：可使用 `> [!NOTE] 可选标题` 与后续 `>` 正文行。
+- **导出**：`export` 子命令会把高亮块写回为上述 GitHub Alert 语法。
+- **限制**：若在飞书中手动修改高亮块颜色，导出时按背景色反推类型，可能与原始 `TIP`/`NOTE` 等不完全一致；无法匹配时按 `NOTE` 输出。
 
 ## 环境要求
 
@@ -161,6 +168,7 @@ publish-to-feishu export <doc_id> [output.md]
 导出行为：
 - 不传 `output.md` 时，默认文件名为飞书文档标题（自动清理非法文件名字符）。
 - 支持基础 Markdown 结构：标题、超链接、有序/无序列表、引用、加粗、表格。
+- 飞书**高亮块**会导出为 GitHub 风格 `> [!NOTE]` 等 Alert 语法（见上文「GitHub Alert 与飞书高亮块」）。
 - 文档中的图片会下载到输出 Markdown 同目录下的 `assets/` 目录。
 - Markdown 内图片引用使用相对路径：`![](assets/xxx.png)`。
 - 文件末尾会追加注释备注：`<!-- feishu-doc-id: <doc_id> -->`。

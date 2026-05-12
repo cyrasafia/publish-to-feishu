@@ -766,6 +766,13 @@ async function insertDescendants(docId, childrenIds, descendants) {
   });
 }
 
+async function insertDescendantsUnderBlock(docId, parentBlockId, childrenIds, descendants) {
+  return callFeishuAPI('POST', `/docx/v1/documents/${docId}/blocks/${parentBlockId}/descendant`, {
+    children_id: childrenIds,
+    descendants
+  });
+}
+
 async function clearDocumentContent(docId) {
   let root = await callFeishuAPI('GET', `/docx/v1/documents/${docId}/blocks/${docId}`, null, false);
   if (root.code !== 0) throw new Error(`获取文档根块失败: ${root.msg}`);
@@ -1861,6 +1868,7 @@ module.exports = {
   getDocumentTitle,
   convertMarkdownToBlocks,
   insertDescendants,
+  insertDescendantsUnderBlock,
   clearDocumentContent,
   getBlockData,
   createImageBlockAt,

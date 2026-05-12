@@ -33,6 +33,7 @@ const {
   getDocumentTitle: clientGetDocumentTitle,
   convertMarkdownToBlocks: clientConvertMarkdownToBlocks,
   insertDescendants: clientInsertDescendants,
+  insertDescendantsUnderBlock: clientInsertDescendantsUnderBlock,
   clearDocumentContent: clientClearDocumentContent,
   getBlockData: clientGetBlockData,
   createImageBlockAt: clientCreateImageBlockAt,
@@ -137,6 +138,94 @@ function replaceImagesWithPlaceholders(content) {
     return `\n${token}\n`;
   });
   return { content: replaced, imageRefs, placeholders };
+}
+
+const GITHUB_ALERT_FIRST_LINE_RE = /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i;
+
+/** 与发布时写入的 background_color 一致，用于导出反推 [!TYPE] */
+const CALLOUT_BG_TO_ALERT_KIND = {
+  5: 'NOTE',
+  4: 'TIP',
+  6: 'IMPORTANT',
+  3: 'WARNING',
+  2: 'WARNING',
+  1: 'CAUTION'
+};
+
+const ALERT_TO_CALLOUT_STYLE = {
+  NOTE: { background_color: 5, border_color: 5, text_color: 5 },
+  TIP: { background_color: 4, border_color: 4, text_color: 4 },
+  IMPORTANT: { background_color: 6, border_color: 6, text_color: 6 },
+  WARNING: { background_color: 3, border_color: 3, text_color: 3 },
+  CAUTION: { background_color: 1, border_color: 1, text_color: 1 }
+};
+
+function mapFeishuCalloutToAlertKind(callout) {
+  const bg = Number(callout?.background_color);
+  if (CALLOUT_BG_TO_ALERT_KIND[bg]) return CALLOUT_BG_TO_ALERT_KIND[bg];
+  return 'NOTE';
+}
+
+function parseGitHubAlertBlocks(content) {
+  const lines = String(content || '').split('\n');
+  const out = [];
+  const blocks = [];
+  let i = 0;
+  let seq = 0;
+  const quoteLineRe = /^\s*>\s?(.*)$/;
+
+  while (i < lines.length) {
+    if (!quoteLineRe.test(lines[i])) {
+      out.push(lines[i]);
+      i++;
+      continue;
+    }
+
+    const group = [];
+    while (i < lines.length && quoteLineRe.test(lines[i])) {
+      group.push(lines[i].replace(quoteLineRe, '$1'));
+      i++;
+    }
+
+    let firstIdx = -1;
+    let firstLine = '';
+    for (let k = 0; k < group.length; k++) {
+      const t = String(group[k]).trim();
+      if (t) {
+        firstIdx = k;
+        firstLine = t;
+        break;
+      }
+    }
+
+    if (firstIdx < 0) {
+      for (const line of group) out.push(`> ${line}`.trimEnd());
+      continue;
+    }
+
+    const m = firstLine.match(GITHUB_ALERT_FIRST_LINE_RE);
+    if (!m) {
+      for (const line of group) out.push(`> ${line}`.trimEnd());
+      continue;
+    }
+
+    const kind = m[1].toUpperCase();
+    const title = (m[2] || '').trim();
+    const bodyLines = [];
+    for (let k = firstIdx + 1; k < group.length; k++) {
+      bodyLines.push(group[k]);
+    }
+    let innerMarkdown = bodyLines.join('\n');
+    if (title) {
+      innerMarkdown = innerMarkdown.trim() ? `**${title}**\n\n${innerMarkdown}` : `**${title}**`;
+    }
+
+    const marker = `FEISHU_GITHUB_ALERT_BLOCK_${seq++}`;
+    blocks.push({ marker, kind, title, innerMarkdown });
+    out.push(marker);
+  }
+
+  return { content: out.join('\n'), blocks };
 }
 
 function parseSpecialQuoteBlocks(content) {
@@ -468,6 +557,117 @@ async function applySpecialQuoteBlocks(docId, descendants, blockIdRelation, spec
   }
 }
 
+async function applyGitHubAlertBlocks(docId, descendants, blockIdRelation, githubAlertBlocks, sourceDir) {
+  if (!Array.isArray(githubAlertBlocks) || githubAlertBlocks.length === 0) {
+    return { uploaded: 0, total: 0 };
+  }
+
+  const markerToTempId = new Map();
+  for (const block of descendants) {
+    const text = extractBlockText(block).trim();
+    if (text.startsWith('FEISHU_GITHUB_ALERT_BLOCK_')) {
+      markerToTempId.set(text, block.block_id);
+    }
+  }
+
+  let totalUploaded = 0;
+  let totalImagesAll = 0;
+
+  for (const alert of githubAlertBlocks) {
+    let stage = 'resolve-placeholder';
+    let debugParent = '';
+    const tempId = markerToTempId.get(alert.marker);
+    const realId = tempId ? blockIdRelation.get(tempId) : '';
+    if (!realId) continue;
+
+    try {
+      stage = 'load-placeholder-block';
+      const placeholderBlock = await getBlock(docId, realId);
+      const parentId = placeholderBlock.parent_id;
+      const parentBlock = await getBlock(docId, parentId);
+      const placeholderIndex = (parentBlock.children || []).indexOf(realId);
+      if (placeholderIndex < 0) continue;
+
+      const style = ALERT_TO_CALLOUT_STYLE[alert.kind] || ALERT_TO_CALLOUT_STYLE.NOTE;
+      stage = 'create-callout';
+      const created = await createChildrenBlocks(docId, parentId, placeholderIndex, [
+        {
+          block_type: 19,
+          callout: {
+            background_color: style.background_color,
+            border_color: style.border_color,
+            text_color: style.text_color
+          }
+        }
+      ]);
+      const calloutRootId = created?.[0]?.block_id || '';
+      if (!calloutRootId) continue;
+      debugParent = calloutRootId;
+
+      stage = 'cleanup-default-callout-child';
+      try {
+        const rootCallout = await getBlock(docId, calloutRootId);
+        const firstChildId = rootCallout?.children?.[0];
+        if (firstChildId) {
+          const firstChild = await getBlock(docId, firstChildId);
+          const firstText = extractBlockText(firstChild).trim();
+          const noKids = !Array.isArray(firstChild?.children) || firstChild.children.length === 0;
+          if (!firstText && noKids) {
+            await deleteChildByIndex(docId, calloutRootId, 0);
+          }
+        }
+      } catch (_) {
+        // ignore
+      }
+
+      const innerProcessed = replaceImagesWithPlaceholders(String(alert.innerMarkdown || ''));
+      const md = String(innerProcessed.content || '').trim();
+      if (md) {
+        stage = 'convert-alert-inner';
+        const convertResult = await convertMarkdownToBlocks(md);
+        if (convertResult.code !== 0) {
+          console.warn(`  ⚠️  GitHub Alert(${alert.marker}) 正文转换失败: ${convertResult.msg}`);
+        } else {
+          const { first_level_block_ids, descendants: innerDesc } = extractConvertPayload(convertResult);
+          if (innerDesc.length > 0 && first_level_block_ids.length > 0) {
+            stage = 'insert-alert-descendants';
+            const innerRel = await insertDescendantsUnderParent(docId, calloutRootId, first_level_block_ids, innerDesc);
+            const imgStats = await uploadImagePlaceholders(
+              docId,
+              innerDesc,
+              innerRel,
+              innerProcessed.imageRefs,
+              innerProcessed.placeholders,
+              sourceDir
+            );
+            totalUploaded += imgStats.uploaded;
+            totalImagesAll += imgStats.total;
+          }
+        }
+      }
+
+      stage = 'cleanup-leading-empty-callout';
+      for (let guard = 0; guard < 3; guard++) {
+        const rootCallout = await getBlock(docId, calloutRootId);
+        const firstChildId = rootCallout?.children?.[0];
+        if (!firstChildId) break;
+        const firstChild = await getBlock(docId, firstChildId);
+        const firstText = extractBlockText(firstChild).trim();
+        const hasNoChildren = !Array.isArray(firstChild?.children) || firstChild.children.length === 0;
+        if (firstText || !hasNoChildren) break;
+        await deleteChildByIndex(docId, calloutRootId, 0);
+      }
+
+      stage = 'delete-placeholder';
+      await deleteChildByIndex(docId, parentId, placeholderIndex + 1);
+    } catch (e) {
+      throw new Error(`处理 GitHub Alert 失败(${alert.marker}, stage=${stage}, parent=${debugParent}): ${e.message}`);
+    }
+  }
+
+  return { uploaded: totalUploaded, total: totalImagesAll };
+}
+
 async function resolvePublishTarget({
   publishPathValue = '',
   explicitFolderToken = null,
@@ -705,8 +905,110 @@ async function insertDescendants(docId, firstLevelIds, descendants) {
   return relation;
 }
 
+async function insertDescendantsUnderParent(docId, parentBlockId, firstLevelIds, descendants) {
+  const BATCH_SIZE = 1000;
+  const blockMap = new Map(descendants.map((d) => [d.block_id, d]));
+  const relation = new Map();
+  const batches = [];
+
+  for (const rootId of firstLevelIds) {
+    const queue = [rootId];
+    const subtree = [];
+    const seen = new Set();
+    while (queue.length > 0) {
+      const id = queue.shift();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const node = blockMap.get(id);
+      if (!node) continue;
+      subtree.push(node);
+      for (const childId of node.children || []) queue.push(childId);
+    }
+    batches.push({ rootId, subtree });
+  }
+
+  let currentRoots = [];
+  let currentDescendants = [];
+  const flush = async () => {
+    if (currentRoots.length === 0) return;
+    const result = await clientInsertDescendantsUnderBlock(docId, parentBlockId, currentRoots, currentDescendants);
+    if (result.code !== 0) {
+      throw new Error(`插入嵌套块失败(父块=${parentBlockId}): ${result.msg}`);
+    }
+    for (const item of (result.data?.block_id_relations || [])) {
+      relation.set(item.temporary_block_id, item.block_id);
+    }
+    currentRoots = [];
+    currentDescendants = [];
+  };
+
+  for (const { rootId, subtree } of batches) {
+    if (subtree.length > BATCH_SIZE) {
+      throw new Error(`单个根块子树超过 1000 个块，无法一次插入: ${rootId}`);
+    }
+    if (currentDescendants.length + subtree.length > BATCH_SIZE) {
+      await flush();
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    currentRoots.push(rootId);
+    currentDescendants.push(...subtree);
+  }
+  await flush();
+  return relation;
+}
+
 async function uploadImageMaterialToBlock(docId, blockId, imagePath, width = 600, align = 1, height = -1) {
   return clientUploadImageMaterialToBlock(docId, blockId, imagePath, width, align, height);
+}
+
+/** 在已插入的 descendants 子树中，将 FEISHU_IMAGE_TOKEN_* 占位块替换为图片并上传 */
+async function uploadImagePlaceholders(docId, descendants, blockIdRelation, imageRefs, placeholders, sourceDir) {
+  let uploaded = 0;
+  const totalImages = imageRefs.length;
+  if (totalImages === 0) return { uploaded: 0, total: 0 };
+
+  const placeholderToRealId = new Map();
+  for (const block of descendants) {
+    const text = extractBlockText(block).trim();
+    if (!text || !placeholders.includes(text)) continue;
+    const realId = blockIdRelation.get(block.block_id);
+    if (realId) placeholderToRealId.set(text, realId);
+  }
+
+  for (let i = 0; i < totalImages; i++) {
+    const ref = imageRefs[i];
+    const token = ref.token;
+    const imagePath = path.resolve(sourceDir, decodeURIComponent(ref.file));
+    if (!fs.existsSync(imagePath)) {
+      console.warn(`  ⚠️  图片不存在，跳过: ${ref.file}`);
+      continue;
+    }
+    const placeholderId = placeholderToRealId.get(token);
+    if (!placeholderId) {
+      console.warn(`  ⚠️  未找到占位块，跳过原位插图: ${ref.file}`);
+      continue;
+    }
+    try {
+      const placeholderBlock = await getBlock(docId, placeholderId);
+      const parentId = placeholderBlock.parent_id;
+      const parentBlock = await getBlock(docId, parentId);
+      const index = (parentBlock.children || []).indexOf(placeholderId);
+      if (index < 0) {
+        console.warn(`  ⚠️  无法定位占位块索引，跳过: ${ref.file}`);
+        continue;
+      }
+
+      const size = getDisplaySize(imagePath, 600);
+      const imageBlockId = await createImageBlockAt(docId, parentId, index, size.width, size.height);
+      await uploadImageMaterialToBlock(docId, imageBlockId, imagePath, size.width, 1, size.height);
+      await deleteChildByIndex(docId, parentId, index + 1);
+      uploaded++;
+      console.log(`  🖼️  ✅ [${uploaded}/${totalImages}] ${ref.file}`);
+    } catch (e) {
+      console.error(`  🖼️  ❌ ${ref.file}: ${e.message}`);
+    }
+  }
+  return { uploaded, total: totalImages };
 }
 
 async function getBlock(docId, blockId) {
@@ -1018,6 +1320,29 @@ function renderTableBlock(tableBlock, blockMap) {
   return lines.join('\n');
 }
 
+/** 将高亮块子树导出为 GitHub Alert 语法（与 parseGitHubAlertBlocks 中 **title** 约定一致） */
+function formatGitHubAlertExportMarkdown(kind, renderedChildMarkdown) {
+  const raw = String(renderedChildMarkdown || '').trimEnd();
+  const ls = raw.split('\n');
+  if (ls.length === 0 || (ls.length === 1 && !ls[0].trim())) {
+    return `> [!${kind}]`;
+  }
+  const m = ls[0].match(/^\*\*([^*]+)\*\*$/);
+  let head = `> [!${kind}]`;
+  let startIdx = 0;
+  if (m && ls.length > 1 && ls[1].trim() === '') {
+    head = `> [!${kind}] ${m[1].trim()}`;
+    startIdx = 2;
+  } else if (m && ls.length === 1) {
+    head = `> [!${kind}] ${m[1].trim()}`;
+    startIdx = 1;
+  }
+  const rest = ls.slice(startIdx).join('\n');
+  const restLines = rest ? rest.split('\n') : [];
+  const quoted = [head, ...restLines.map((l) => (!String(l).trim() ? '>' : `> ${l}`))];
+  return quoted.join('\n');
+}
+
 function renderDocBlocksToMarkdown(docId, blocks, imagePathByToken) {
   const blockMap = new Map(blocks.map((b) => [b.block_id, b]));
   const root = blockMap.get(docId) || blocks.find((b) => b.block_id === docId);
@@ -1060,6 +1385,11 @@ function renderDocBlocksToMarkdown(docId, blocks, imagePathByToken) {
       return result;
     }
     if (block.quote) return `${quotePrefix || '> '}${text}\n`;
+    if (block.callout || block.block_type === 19) {
+      const kind = mapFeishuCalloutToAlertKind(block.callout || {});
+      const raw = (block.children || []).map((cid) => renderBlock(cid, depth, false)).join('').trimEnd();
+      return `${formatGitHubAlertExportMarkdown(kind, raw)}\n`;
+    }
     if (block.quote_container) {
       const lines = (block.children || []).map((id) => renderBlock(id, depth + 1, true));
       return `${joinNonEmptyLines(lines)}\n`;
@@ -1143,7 +1473,18 @@ async function exportDocToMarkdown(docId, outputPath) {
 
 // ============ 发布逻辑 ============
 
-async function publish(markdownContent, title, sourceDir, imageRefs, placeholders, existingDocId = '', publishTarget = DEFAULT_PUBLISH_TARGET, sourceKey = '', specialQuoteBlocks = []) {
+async function publish(
+  markdownContent,
+  title,
+  sourceDir,
+  imageRefs,
+  placeholders,
+  existingDocId = '',
+  publishTarget = DEFAULT_PUBLISH_TARGET,
+  sourceKey = '',
+  specialQuoteBlocks = [],
+  githubAlertBlocks = []
+) {
   // Step 1: 创建空文档或覆盖已有文档
   let docId = existingDocId;
   let shareUrl = '';
@@ -1199,57 +1540,16 @@ async function publish(markdownContent, title, sourceDir, imageRefs, placeholder
 
   await applySpecialQuoteBlocks(docId, descendants, blockIdRelation, specialQuoteBlocks, sourceDir);
 
-  // Step 3: 按占位符原位插图（创建图片块 -> 上传素材 -> 删除占位块）
-  const totalImages = imageRefs.length;
-  let uploaded = 0;
-  if (totalImages > 0) {
-    const placeholderToRealId = new Map();
-    for (const block of descendants) {
-      const text = extractBlockText(block).trim();
-      if (!text || !placeholders.includes(text)) continue;
-      const realId = blockIdRelation.get(block.block_id);
-      if (realId) placeholderToRealId.set(text, realId);
-    }
+  const alertImgStats = await applyGitHubAlertBlocks(docId, descendants, blockIdRelation, githubAlertBlocks, sourceDir);
 
-    for (let i = 0; i < totalImages; i++) {
-      const ref = imageRefs[i];
-      const token = ref.token;
-      const imagePath = path.resolve(sourceDir, decodeURIComponent(ref.file));
-      if (!fs.existsSync(imagePath)) {
-        console.warn(`  ⚠️  图片不存在，跳过: ${ref.file}`);
-        continue;
-      }
-      const placeholderId = placeholderToRealId.get(token);
-      if (!placeholderId) {
-        console.warn(`  ⚠️  未找到占位块，跳过原位插图: ${ref.file}`);
-        continue;
-      }
-      try {
-        const placeholderBlock = await getBlock(docId, placeholderId);
-        const parentId = placeholderBlock.parent_id;
-        const parentBlock = await getBlock(docId, parentId);
-        const index = (parentBlock.children || []).indexOf(placeholderId);
-        if (index < 0) {
-          console.warn(`  ⚠️  无法定位占位块索引，跳过: ${ref.file}`);
-          continue;
-        }
-
-        const size = getDisplaySize(imagePath, 600);
-        const imageBlockId = await createImageBlockAt(docId, parentId, index, size.width, size.height);
-        await uploadImageMaterialToBlock(docId, imageBlockId, imagePath, size.width, 1, size.height);
-        await deleteChildByIndex(docId, parentId, index + 1);
-        uploaded++;
-        console.log(`  🖼️  ✅ [${uploaded}/${totalImages}] ${ref.file}`);
-      } catch (e) {
-        console.error(`  🖼️  ❌ ${ref.file}: ${e.message}`);
-      }
-    }
-  }
+  const imgMain = await uploadImagePlaceholders(docId, descendants, blockIdRelation, imageRefs, placeholders, sourceDir);
 
   console.log(`\n${'='.repeat(50)}`);
   if (!shareUrl) shareUrl = await getDocumentShareUrl(docId);
   console.log(`📄 ${shareUrl}`);
-  console.log(`📊 图片: ${uploaded}/${totalImages}`);
+  const imgDone = imgMain.uploaded + alertImgStats.uploaded;
+  const imgTotal = imgMain.total + alertImgStats.total;
+  console.log(`📊 图片: ${imgDone}/${imgTotal}`);
 
   // 记录 markdown -> doc_id 的映射：无论是新建还是通过 --doc-id 覆盖
   return docId;
@@ -1526,7 +1826,8 @@ auth 子命令:
   let content = markdownWithoutDocIdComment;
   content = stripH1(content);
   content = normalizeObsidianImages(content);
-  const specialQuoteParsed = parseSpecialQuoteBlocks(content);
+  const githubAlertParsed = parseGitHubAlertBlocks(content);
+  const specialQuoteParsed = parseSpecialQuoteBlocks(githubAlertParsed.content);
   const transformed = replaceImagesWithPlaceholders(specialQuoteParsed.content);
 
   const imageRefs = transformed.imageRefs.length > 0 ? transformed.imageRefs : parseImageReferences(content);
@@ -1559,6 +1860,9 @@ auth 子命令:
     console.log(`\n${'─'.repeat(50)}`);
     console.log('图片引用:');
     imageRefs.forEach((ref, i) => console.log(`  [${i}] ${ref.file} -> ${ref.token || 'N/A'}`));
+    if (githubAlertParsed.blocks.length > 0) {
+      console.log(`GitHub Alert: ${githubAlertParsed.blocks.length} 块 (${githubAlertParsed.blocks.map((b) => b.kind).join(', ')})`);
+    }
     if (existingDocId) {
       console.log(`发布目标: 覆盖已有文档 (${existingDocId})`);
     } else {
@@ -1585,7 +1889,18 @@ auth 子命令:
     config,
     fetchWikiNode: true
   }).then((target) => {
-    return publish(publishContent, title, sourceDir, imageRefs, transformed.placeholders, existingDocId, target, sourceKey, specialQuoteParsed.blocks);
+    return publish(
+      publishContent,
+      title,
+      sourceDir,
+      imageRefs,
+      transformed.placeholders,
+      existingDocId,
+      target,
+      sourceKey,
+      specialQuoteParsed.blocks,
+      githubAlertParsed.blocks
+    );
   }).then((publishedDocId) => {
     // 发布成功后：把 doc-id 写回本地 markdown（追加到最后一行注释）
     if (sourceKey) {
@@ -1612,5 +1927,9 @@ module.exports = {
   parsePublishPath,
   resolvePublishPathFromInputs,
   resolvePublishTarget,
-  extractWikiNodeTokenFromUrl
+  extractWikiNodeTokenFromUrl,
+  parseGitHubAlertBlocks,
+  mapFeishuCalloutToAlertKind,
+  formatGitHubAlertExportMarkdown,
+  renderDocBlocksToMarkdown
 };
