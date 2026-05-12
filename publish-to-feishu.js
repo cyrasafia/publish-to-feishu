@@ -1286,6 +1286,47 @@ function sanitizeFileName(name) {
   return safe || 'feishu-export';
 }
 
+/**
+ * export 第二参数是否应视为「输出目录」（在其下写入「文档标题.md」）。
+ * @param {string} resolvedPath path.resolve 后的绝对路径
+ * @param {string} rawArg 用户原始参数（用于 .md 后缀与末尾分隔符判断）
+ */
+function isExportOutputDirectoryTarget(resolvedPath, rawArg) {
+  const trimmed = String(rawArg || '').trim();
+  if (!trimmed) return false;
+  const endsWithSep = /[/\\]$/.test(trimmed);
+  const looksLikeMdFile = /\.md$/i.test(trimmed);
+  if (fs.existsSync(resolvedPath)) {
+    return fs.statSync(resolvedPath).isDirectory();
+  }
+  if (endsWithSep) return true;
+  if (!looksLikeMdFile) return true;
+  return false;
+}
+
+/**
+ * 解析 export 第二参数：`.md` 文件路径，或仅目录（在目录下使用「飞书文档标题.md」）。
+ * 视为目录：路径已存在且为目录；或以 /、\\ 结尾；或路径尚不存在且不以 .md 结尾。
+ * 视为文件：路径已存在且为文件；或参数以 .md 结尾（含尚不存在的目标文件）。
+ */
+async function resolveExportMarkdownPath(docId, outputArg) {
+  const raw = String(outputArg || '').trim();
+  if (!raw) {
+    const title = await clientGetDocumentTitle(docId);
+    return path.resolve(process.cwd(), `${sanitizeFileName(title)}.md`);
+  }
+
+  const resolved = path.resolve(raw);
+
+  if (isExportOutputDirectoryTarget(resolved, raw)) {
+    fs.mkdirSync(resolved, { recursive: true });
+    const title = await clientGetDocumentTitle(docId);
+    return path.join(resolved, `${sanitizeFileName(title)}.md`);
+  }
+
+  return resolved;
+}
+
 function renderTableBlock(tableBlock, blockMap) {
   const cells = tableBlock?.table?.cells || [];
   const rowSize = Number(tableBlock?.table?.property?.row_size || 0);
@@ -1645,7 +1686,7 @@ function main() {
     const docId = args[1] || '';
     const outputFile = args[2] || '';
     if (!docId) {
-      console.error('❌ 用法: publish-to-feishu export <doc-id> [output.md]');
+      console.error('❌ 用法: publish-to-feishu export <doc-id> [output.md | output-dir]');
       process.exit(1);
     }
 
@@ -1655,12 +1696,14 @@ function main() {
     (async () => {
       let outputPath = '';
       if (outputFile) {
-        outputPath = path.resolve(outputFile);
+        const resolvedArg = path.resolve(outputFile.trim());
+        outputPath = await resolveExportMarkdownPath(docId, outputFile);
+        if (resolvedArg === path.dirname(outputPath)) {
+          console.log(`📝 输出目录: ${resolvedArg}（默认文件名: ${path.basename(outputPath)}）`);
+        }
       } else {
-        const title = await clientGetDocumentTitle(docId);
-        const defaultName = `${sanitizeFileName(title)}.md`;
-        outputPath = path.resolve(process.cwd(), defaultName);
-        console.log(`📝 未指定输出文件，默认使用文档标题: ${defaultName}`);
+        outputPath = await resolveExportMarkdownPath(docId, '');
+        console.log(`📝 未指定输出路径，默认使用文档标题: ${path.basename(outputPath)}`);
       }
 
       console.log(`📝 输出文件: ${outputPath}`);
@@ -1722,7 +1765,7 @@ function main() {
     console.log(`
 用法: publish-to-feishu <markdown文件> [选项]
       publish-to-feishu auth [--code <oauth_code>] [--manual-url <callback_url>] [--oauth-redirect-uri <uri>] [--oauth-scopes <scopes>]
-      publish-to-feishu export <doc-id> [output.md]
+      publish-to-feishu export <doc-id> [output.md | output-dir]
       publish-to-feishu config [选项]
 
 主命令选项:
@@ -1744,8 +1787,11 @@ config 子命令选项:
   --default-folder-token <token> (config 子命令) [已废弃] 设置默认发布文件夹 token（仅兼容旧配置）
 
 export 子命令:
-  export <doc-id> [output.md]  导出飞书文档为本地 Markdown（图片下载到同目录 assets/）
-                              不传 output 时默认使用“飞书文档标题.md”
+  export <doc-id> [output.md | output-dir]  导出飞书文档为本地 Markdown（图片下载到同目录 assets/）
+                              不传第二参数时：当前目录下使用「飞书文档标题.md」
+                              第二参数为目录（已存在目录、以 / 或 \\ 结尾、或不以 .md 结尾的新路径）时：
+                                在该目录下写入「飞书文档标题.md」（目录不存在则创建）
+                              第二参数以 .md 结尾或指向已有文件时：按完整文件路径写入
                               文末自动追加: <!-- feishu-doc-id: <doc-id> -->
                               空 block 与段落间距会按 Markdown 规则自动规范化
 
@@ -1767,6 +1813,8 @@ auth 子命令:
   publish-to-feishu export doxcnxxxx
   (cd sample && publish-to-feishu export doxcnxxxx)
   publish-to-feishu export doxcnxxxx ./exports/文档.md
+  publish-to-feishu export doxcnxxxx ./exports
+  publish-to-feishu export doxcnxxxx ./exports/
   publish-to-feishu 协作文档/权限系统1.0.md
   publish-to-feishu 协作文档/权限系统1.0.md --title "权限系统 v2"
   publish-to-feishu 协作文档/权限系统1.0.md --doc-id doxcnxxxx
@@ -1931,5 +1979,6 @@ module.exports = {
   parseGitHubAlertBlocks,
   mapFeishuCalloutToAlertKind,
   formatGitHubAlertExportMarkdown,
-  renderDocBlocksToMarkdown
+  renderDocBlocksToMarkdown,
+  isExportOutputDirectoryTarget
 };

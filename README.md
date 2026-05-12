@@ -1,6 +1,14 @@
 # publish-to-feishu
 
+**当前版本：0.6.0**（与 `package.json` 中 `version` 字段一致。）
+
 将本地 Markdown（含相对路径图片）发布到飞书文档：支持新建与覆盖、图片占位与上传、OAuth 授权、UAT 自动刷新与缓存。支持发布到云盘文件夹、Wiki 根目录、Wiki 指定页面下。支持 [GitHub Alerts](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#alerts) 与飞书高亮块互转。
+
+## 0.6.0 相对 0.5.0 的变更摘要
+
+- **GitHub Alert**：本地 `> [!NOTE|TIP|…]` 发布为飞书高亮块；`export` 将高亮块还原为同一语法的 Alert（颜色手改后类型反推可能略有偏差，见下文）。
+- **`export` 输出路径**：第二个参数可为**目录**（含尚不存在、将自动创建的路径）；此时仍使用飞书文档标题作为 `.md` 文件名。传入以 `.md` 结尾或指向已有文件的路径时，行为与此前一致。
+- 其余能力（`--publish-path`、OAuth、`config` 等）未变；详见下文各章节。
 
 ## GitHub Alert 与飞书高亮块
 
@@ -126,6 +134,8 @@ publish-to-feishu export <doc_id> "./exports/酒店详情页.md"
 # 不传输出路径时，默认使用“飞书文档标题.md”
 publish-to-feishu export <doc_id>
 
+# 只指定导出目录时，仍使用「飞书文档标题.md」作为文件名（目录可不存在，会自动创建）
+publish-to-feishu export <doc_id> "./exports"
 # OAuth 授权（首次必做）
 publish-to-feishu auth
 publish-to-feishu auth --manual-url "http://localhost:3000/callback?code=xxx&state=yyy"
@@ -162,11 +172,12 @@ publish-to-feishu config --default-folder-token <token>
 执行：
 
 ```bash
-publish-to-feishu export <doc_id> [output.md]
+publish-to-feishu export <doc_id> [output.md | output-dir]
 ```
 
-导出行为：
-- 不传 `output.md` 时，默认文件名为飞书文档标题（自动清理非法文件名字符）。
+- 不传第二参数时：在当前工作目录下写入「飞书文档标题.md」。
+- 第二参数为**目录**时：在该目录下写入「飞书文档标题.md」（与省略第二参数时同名规则一致）；目录不存在时会自动创建。判定为目录的情形包括：路径已存在且为文件夹、参数以 `/` 或 `\\` 结尾、或路径尚不存在且**不以** `.md` 结尾（例如 `./exports`）。
+- 第二参数为 **`.md` 文件路径**时：写入该文件（路径已存在且为普通文件时亦按文件处理）。若需导出为**无扩展名**的文件，请先自行创建该文件再导出；否则不带 `.md` 的新路径会按「目录」处理。
 - 支持基础 Markdown 结构：标题、超链接、有序/无序列表、引用、加粗、表格。
 - 飞书**高亮块**会导出为 GitHub 风格 `> [!NOTE]` 等 Alert 语法（见上文「GitHub Alert 与飞书高亮块」）。
 - 文档中的图片会下载到输出 Markdown 同目录下的 `assets/` 目录。

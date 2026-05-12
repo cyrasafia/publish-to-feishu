@@ -1,6 +1,6 @@
 {
   "name": "publish-to-feishu",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "将本地 Markdown（含图片）发布到飞书文档",
   "license": "MIT",
   "type": "commonjs",
