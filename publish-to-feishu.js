@@ -20,6 +20,14 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const {
+  collectPreserveBlockIds
+} = require('./image-token-cache.js');
+const {
+  createImageUploadContext,
+  persistImageUploadContext,
+  placeImageAtPlaceholder
+} = require('./image-upload-dedupe.js');
 const http = require('http');
 const readline = require('readline');
 const { spawn } = require('child_process');
@@ -474,7 +482,7 @@ function isMissingDocumentError(error) {
   );
 }
 
-async function applySpecialQuoteBlocks(docId, descendants, blockIdRelation, specialQuoteBlocks, sourceDir) {
+async function applySpecialQuoteBlocks(docId, descendants, blockIdRelation, specialQuoteBlocks, sourceDir, uploadCtx = null, imageProgress = null) {
   if (!Array.isArray(specialQuoteBlocks) || specialQuoteBlocks.length === 0) return;
 
   const markerToTempId = new Map();
@@ -514,10 +522,30 @@ async function applySpecialQuoteBlocks(docId, descendants, blockIdRelation, spec
         if (item.type === 'image') {
           stage = 'append-quote-image';
           const imagePath = path.resolve(sourceDir, decodeURIComponent(item.file || ''));
-          if (!fs.existsSync(imagePath)) continue;
-          const size = getDisplaySize(imagePath, 600);
-          const imageBlockId = await createImageBlockAt(docId, quoteContainerRootId, -1, size.width, size.height);
-          await uploadImageMaterialToBlock(docId, imageBlockId, imagePath, size.width, 1, size.height);
+          if (!fs.existsSync(imagePath)) {
+            console.warn(`  🖼️  ⚠️  图片不存在，跳过: ${item.file}`);
+            continue;
+          }
+          try {
+            const size = getDisplaySize(imagePath, 600);
+            const quoteParent = await getBlock(docId, quoteContainerRootId);
+            const quoteIndex = (quoteParent.children || []).length;
+            await placeImageAtPlaceholder(
+              buildPlaceImageDeps(),
+              docId,
+              quoteContainerRootId,
+              quoteIndex,
+              '',
+              imagePath,
+              size.width,
+              size.height,
+              uploadCtx
+            );
+            if (imageProgress) imageProgress.done++;
+            console.log(`  🖼️  ✅ [${imageProgress ? imageProgress.done : '?'}/${imageProgress ? imageProgress.total : '?'}] ${item.file}`);
+          } catch (e) {
+            console.error(`  🖼️  ❌ ${item.file}: ${e.message}`);
+          }
           continue;
         }
 
@@ -557,7 +585,7 @@ async function applySpecialQuoteBlocks(docId, descendants, blockIdRelation, spec
   }
 }
 
-async function applyGitHubAlertBlocks(docId, descendants, blockIdRelation, githubAlertBlocks, sourceDir) {
+async function applyGitHubAlertBlocks(docId, descendants, blockIdRelation, githubAlertBlocks, sourceDir, uploadCtx = null, imageProgress = null) {
   if (!Array.isArray(githubAlertBlocks) || githubAlertBlocks.length === 0) {
     return { uploaded: 0, total: 0 };
   }
@@ -638,7 +666,9 @@ async function applyGitHubAlertBlocks(docId, descendants, blockIdRelation, githu
               innerRel,
               innerProcessed.imageRefs,
               innerProcessed.placeholders,
-              sourceDir
+              sourceDir,
+              uploadCtx,
+              imageProgress
             );
             totalUploaded += imgStats.uploaded;
             totalImagesAll += imgStats.total;
@@ -961,8 +991,17 @@ async function uploadImageMaterialToBlock(docId, blockId, imagePath, width = 600
   return clientUploadImageMaterialToBlock(docId, blockId, imagePath, width, align, height);
 }
 
+function buildPlaceImageDeps() {
+  return {
+    getBlock: (docId, blockId) => clientGetBlockData(docId, blockId),
+    deleteChildByIndex: clientDeleteChildByIndex,
+    createImageBlockAt: clientCreateImageBlockAt,
+    uploadImageMaterialToBlock: clientUploadImageMaterialToBlock
+  };
+}
+
 /** 在已插入的 descendants 子树中，将 FEISHU_IMAGE_TOKEN_* 占位块替换为图片并上传 */
-async function uploadImagePlaceholders(docId, descendants, blockIdRelation, imageRefs, placeholders, sourceDir) {
+async function uploadImagePlaceholders(docId, descendants, blockIdRelation, imageRefs, placeholders, sourceDir, uploadCtx = null, imageProgress = null) {
   let uploaded = 0;
   const totalImages = imageRefs.length;
   if (totalImages === 0) return { uploaded: 0, total: 0 };
@@ -999,11 +1038,20 @@ async function uploadImagePlaceholders(docId, descendants, blockIdRelation, imag
       }
 
       const size = getDisplaySize(imagePath, 600);
-      const imageBlockId = await createImageBlockAt(docId, parentId, index, size.width, size.height);
-      await uploadImageMaterialToBlock(docId, imageBlockId, imagePath, size.width, 1, size.height);
-      await deleteChildByIndex(docId, parentId, index + 1);
+      await placeImageAtPlaceholder(
+        buildPlaceImageDeps(),
+        docId,
+        parentId,
+        index,
+        placeholderId,
+        imagePath,
+        size.width,
+        size.height,
+        uploadCtx
+      );
+      if (imageProgress) imageProgress.done++;
       uploaded++;
-      console.log(`  🖼️  ✅ [${uploaded}/${totalImages}] ${ref.file}`);
+      console.log(`  🖼️  ✅ [${imageProgress ? imageProgress.done : uploaded}/${imageProgress ? imageProgress.total : totalImages}] ${ref.file}`);
     } catch (e) {
       console.error(`  🖼️  ❌ ${ref.file}: ${e.message}`);
     }
@@ -1579,18 +1627,23 @@ async function publish(
     console.log(`  🧱 ✅ 已插入 ${descendants.length} 个嵌套块`);
   }
 
-  await applySpecialQuoteBlocks(docId, descendants, blockIdRelation, specialQuoteBlocks, sourceDir);
+  const uploadCtx = createImageUploadContext(docId, CONFIG_BASE_DIR);
+  const quoteImageCount = (specialQuoteBlocks || []).reduce((sum, s) => sum + s.items.filter(i => i.type === 'image').length, 0);
+  const alertImageCount = (githubAlertBlocks || []).reduce((sum, a) => { const inner = replaceImagesWithPlaceholders(String(a.innerMarkdown || '')); return sum + inner.imageRefs.length; }, 0);
+  const imageProgress = { done: 0, total: imageRefs.length + quoteImageCount + alertImageCount };
 
-  const alertImgStats = await applyGitHubAlertBlocks(docId, descendants, blockIdRelation, githubAlertBlocks, sourceDir);
+  await applySpecialQuoteBlocks(docId, descendants, blockIdRelation, specialQuoteBlocks, sourceDir, uploadCtx, imageProgress);
 
-  const imgMain = await uploadImagePlaceholders(docId, descendants, blockIdRelation, imageRefs, placeholders, sourceDir);
+  await applyGitHubAlertBlocks(docId, descendants, blockIdRelation, githubAlertBlocks, sourceDir, uploadCtx, imageProgress);
+
+  await uploadImagePlaceholders(docId, descendants, blockIdRelation, imageRefs, placeholders, sourceDir, uploadCtx, imageProgress);
+
+  persistImageUploadContext(uploadCtx);
 
   console.log(`\n${'='.repeat(50)}`);
   if (!shareUrl) shareUrl = await getDocumentShareUrl(docId);
   console.log(`📄 ${shareUrl}`);
-  const imgDone = imgMain.uploaded + alertImgStats.uploaded;
-  const imgTotal = imgMain.total + alertImgStats.total;
-  console.log(`📊 图片: ${imgDone}/${imgTotal}`);
+  console.log(`📊 图片: ${imageProgress.done}/${imageProgress.total}`);
 
   // 记录 markdown -> doc_id 的映射：无论是新建还是通过 --doc-id 覆盖
   return docId;
@@ -1881,7 +1934,7 @@ auth 子命令:
   const imageRefs = transformed.imageRefs.length > 0 ? transformed.imageRefs : parseImageReferences(content);
   const publishContent = transformed.content;
   const sourceDir = path.dirname(filePath);
-  const imageCount = imageRefs.length;
+  const imageCount = imageRefs.length + specialQuoteParsed.blocks.reduce((sum, s) => sum + s.items.filter(i => i.type === 'image').length, 0) + githubAlertParsed.blocks.reduce((sum, a) => { const inner = replaceImagesWithPlaceholders(String(a.innerMarkdown || '')); return sum + inner.imageRefs.length; }, 0);
 
   console.log(`📄 文件: ${args[0]}`);
   console.log(`📝 标题: ${title}`);
