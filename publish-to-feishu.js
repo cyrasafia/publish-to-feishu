@@ -1082,7 +1082,7 @@ async function createChildrenBlocks(docId, parentId, index, children) {
     } catch (e) {
       lastError = e;
       const msg = String(e?.message || e || '');
-      const retryable = msg.includes('解析响应失败') || msg.includes('timeout') || msg.includes('timed out');
+      const retryable = msg.includes('解析响应失败') || msg.includes('HTTP 429') || msg.includes('响应体为空') || msg.includes('timeout') || msg.includes('timed out');
       if (!retryable || i === RETRIES - 1) break;
       await new Promise((r) => setTimeout(r, 200 * (i + 1)));
     }

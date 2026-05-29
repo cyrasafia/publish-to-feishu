@@ -2,3 +2,4 @@ node_modules/
 feishu-token.json
 publish-config.json
 .uat-cache.json
+image_token_cache.doc.json

@@ -249,16 +249,21 @@ async function httpsRequest(options, postData = null) {
       let data = '';
       res.on('data', chunk => data += chunk);
       res.on('end', () => {
+        const status = res.statusCode || 0;
+        const body = String(data || '');
         try {
-          if (!String(data || '').trim()) {
-            if ((res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300) {
+          if (!body.trim()) {
+            if (status >= 200 && status < 300) {
               resolve({ code: 0, msg: 'success', data: {} });
               return;
             }
+            reject(new Error(`HTTP ${status} 响应体为空`));
+            return;
           }
-          resolve(JSON.parse(data));
+          resolve(JSON.parse(body));
         } catch (e) {
-          reject(new Error(`解析响应失败: ${data}`));
+          const preview = body.length > 200 ? `${body.slice(0, 200)}…` : body;
+          reject(new Error(`解析响应失败 (HTTP ${status}): ${preview}`));
         }
       });
     });
@@ -274,13 +279,13 @@ async function httpsRequest(options, postData = null) {
 
 async function callFeishuAPI(method, apiPath, data = null, useUAT = false, params = {}) {
   const token = await getUserAccessToken();
-  
+
   const queryParams = Object.keys(params)
     .map(k => `${encodeURIComponent(k)}=${encodeURIComponent(params[k])}`)
     .join('&');
-  
+
   const fullPath = queryParams ? `${apiPath}?${queryParams}` : apiPath;
-  
+
   const options = {
     hostname: 'open.feishu.cn',
     path: `/open-apis${fullPath}`,
@@ -291,13 +296,32 @@ async function callFeishuAPI(method, apiPath, data = null, useUAT = false, param
     }
   };
 
-  if (data) {
-    const postData = JSON.stringify(data);
-    options.headers['Content-Length'] = Buffer.byteLength(postData);
-    return httpsRequest(options, postData);
+  const maxAttempts = 5;
+  let lastError = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const reqOptions = {
+        hostname: options.hostname,
+        path: options.path,
+        method: options.method,
+        headers: { ...options.headers }
+      };
+      if (data) {
+        const postData = JSON.stringify(data);
+        reqOptions.headers['Content-Length'] = Buffer.byteLength(postData);
+        return await httpsRequest(reqOptions, postData);
+      }
+      delete reqOptions.headers['Content-Length'];
+      return await httpsRequest(reqOptions);
+    } catch (e) {
+      lastError = e;
+      const msg = String(e?.message || e);
+      const retryable = /HTTP 429|HTTP 5\d\d|响应体为空|解析响应失败/.test(msg);
+      if (!retryable || attempt === maxAttempts - 1) throw e;
+      await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+    }
   }
-  
-  return httpsRequest(options);
+  throw lastError;
 }
 
 // 分页获取所有数据
@@ -824,6 +848,20 @@ async function deleteChildByIndex(docId, parentId, index) {
   if (result.code !== 0) throw new Error(`删除占位块失败: ${result.msg}`);
 }
 
+async function replaceImageOnBlock(docId, blockId, imageToken, width = 600, align = 1, height = -1) {
+  const token = String(imageToken || '').trim();
+  if (!token) {
+    throw new Error('图片 file_token 为空');
+  }
+  const updateResult = await callFeishuAPI('PATCH', `/docx/v1/documents/${docId}/blocks/${blockId}`, {
+    replace_image: { token, width, align, height }
+  }, false);
+  if (updateResult.code !== 0) {
+    throw new Error(`设置图片素材失败: ${updateResult.msg}`);
+  }
+  return token;
+}
+
 async function uploadImageMaterialToBlock(docId, blockId, imagePath, width = 600, align = 1, height = -1) {
   if (!fs.existsSync(imagePath)) {
     throw new Error(`图片不存在: ${imagePath}`);
@@ -849,12 +887,8 @@ async function uploadImageMaterialToBlock(docId, blockId, imagePath, width = 600
   }
 
   const imageToken = uploadResult.data.file_token;
-  const updateResult = await callFeishuAPI('PATCH', `/docx/v1/documents/${docId}/blocks/${blockId}`, {
-    replace_image: { token: imageToken, width, align, height }
-  }, false);
-  if (updateResult.code !== 0) {
-    throw new Error(`设置图片素材失败: ${updateResult.msg}`);
-  }
+  await replaceImageOnBlock(docId, blockId, imageToken, width, align, height);
+  return imageToken;
 }
 
 async function fetchDoc(docId) {
@@ -1875,6 +1909,7 @@ module.exports = {
   createChildrenBlocks,
   deleteChildByIndex,
   uploadImageMaterialToBlock,
+  replaceImageOnBlock,
   listBlocks,
   downloadMedia
 };
