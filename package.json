@@ -1,6 +1,6 @@
 {
   "name": "publish-to-feishu",
-  "version": "0.6.0",
+  "version": "0.7.1",
   "description": "将本地 Markdown（含图片）发布到飞书文档",
   "license": "MIT",
   "type": "commonjs",
@@ -11,6 +11,9 @@
   "files": [
     "publish-to-feishu.js",
     "feishu-doc-client.js",
+    "feishu-whiteboard.js",
+    "image-token-cache.js",
+    "image-upload-dedupe.js",
     "publish-config.example.json",
     "README.md"
   ],

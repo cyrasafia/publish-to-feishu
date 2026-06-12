@@ -37,8 +37,12 @@ const DEFAULT_OAUTH_SCOPES = [
   'docx:document.block:convert',
   'drive:drive',
   'wiki:wiki',
+  'board:whiteboard:node:read',
+  'board:whiteboard:node:create',
   'offline_access'
 ];
+
+const WHITEBOARD_NODES_BATCH_SIZE = 50;
 // ============ Token Management ============
 
 function readPublishConfig() {
@@ -1234,6 +1238,153 @@ async function downloadMedia(fileToken, savePath) {
   return fetchByUrl(apiUrl, { Authorization: `Bearer ${token}` });
 }
 
+// ============ Whiteboard API ============
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function listWhiteboardNodes(whiteboardId) {
+  const id = String(whiteboardId || '').trim();
+  if (!id) {
+    throw new Error('whiteboard_id 不能为空');
+  }
+  const result = await callFeishuAPI(
+    'GET',
+    `/board/v1/whiteboards/${encodeURIComponent(id)}/nodes`,
+    null,
+    false
+  );
+  if (result.code !== 0) {
+    throw new Error(`获取画板节点失败: ${result.msg || JSON.stringify(result)}`);
+  }
+  return Array.isArray(result.data?.nodes) ? result.data.nodes : [];
+}
+
+function isWhiteboardNotReadyError(resultOrMessage) {
+  const msg = String(resultOrMessage?.msg || resultOrMessage?.message || resultOrMessage || '').toLowerCase();
+  return (
+    msg.includes('not ready') ||
+    msg.includes('applying') ||
+    msg.includes('whiteboard') && msg.includes('resource error')
+  );
+}
+
+async function createWhiteboardNodes(whiteboardId, nodes, options = {}) {
+  const id = String(whiteboardId || '').trim();
+  if (!id) {
+    throw new Error('whiteboard_id 不能为空');
+  }
+  const batch = Array.isArray(nodes) ? nodes : [];
+  if (batch.length === 0) {
+    return { batches: 0, nodeCount: 0 };
+  }
+
+  const {
+    overwrite = true,
+    clientToken = '',
+    batchSize = WHITEBOARD_NODES_BATCH_SIZE,
+    maxAttempts = 8,
+    initialDelayMs = 800
+  } = options;
+  let batches = 0;
+  for (let offset = 0; offset < batch.length; offset += batchSize) {
+    const chunk = batch.slice(offset, offset + batchSize);
+    const body = {
+      nodes: chunk,
+      overwrite: offset === 0 ? overwrite : false
+    };
+    const params = {};
+    if (clientToken && offset === 0) {
+      params.client_token = clientToken;
+    }
+
+    let lastError = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) {
+        await sleep(initialDelayMs * attempt);
+      }
+      const result = await callFeishuAPI(
+        'POST',
+        `/board/v1/whiteboards/${encodeURIComponent(id)}/nodes`,
+        body,
+        false,
+        params
+      );
+      if (result.code === 0) {
+        lastError = null;
+        break;
+      }
+      lastError = new Error(`写入画板节点失败: ${result.msg || JSON.stringify(result)}`);
+      if (!isWhiteboardNotReadyError(result) || attempt === maxAttempts - 1) {
+        throw lastError;
+      }
+    }
+    if (lastError) throw lastError;
+
+    batches += 1;
+    if (offset + batchSize < batch.length) {
+      await sleep(250);
+    }
+  }
+  return { batches, nodeCount: batch.length };
+}
+
+async function importSyntaxToWhiteboard(whiteboardId, payload, options = {}) {
+  const id = String(whiteboardId || '').trim();
+  if (!id) {
+    throw new Error('whiteboard_id 不能为空');
+  }
+  const code = String(payload?.code || '').trim();
+  if (!code) {
+    throw new Error('syntax code 不能为空');
+  }
+
+  const {
+    syntaxType = 2,
+    diagramType = 0,
+    styleType = 1,
+    maxAttempts = 8,
+    initialDelayMs = 800,
+    clientToken = ''
+  } = options;
+
+  const body = {
+    plant_uml_code: code,
+    syntax_type: syntaxType,
+    diagram_type: diagramType,
+    style_type: styleType
+  };
+  const params = {};
+  if (clientToken) params.client_token = clientToken;
+
+  let lastError = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt > 0) {
+      await sleep(initialDelayMs * attempt);
+    }
+    const result = await callFeishuAPI(
+      'POST',
+      `/board/v1/whiteboards/${encodeURIComponent(id)}/nodes/plantuml`,
+      body,
+      false,
+      params
+    );
+    if (result.code === 0) {
+      return {
+        nodeId: result.data?.node_id || '',
+        syntaxType,
+        diagramType
+      };
+    }
+    lastError = new Error(`导入画板语法失败: ${result.msg || JSON.stringify(result)}`);
+    if (!isWhiteboardNotReadyError(result) || attempt === maxAttempts - 1) {
+      throw lastError;
+    }
+  }
+  throw lastError;
+}
+
 // ============ File Upload ============
 
 async function uploadFileToDoc(docId, filePath, fileName = null) {
@@ -1911,5 +2062,8 @@ module.exports = {
   uploadImageMaterialToBlock,
   replaceImageOnBlock,
   listBlocks,
-  downloadMedia
+  downloadMedia,
+  listWhiteboardNodes,
+  createWhiteboardNodes,
+  importSyntaxToWhiteboard
 };

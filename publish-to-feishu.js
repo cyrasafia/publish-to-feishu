@@ -49,8 +49,22 @@ const {
   deleteChildByIndex: clientDeleteChildByIndex,
   uploadImageMaterialToBlock: clientUploadImageMaterialToBlock,
   listBlocks: clientListBlocks,
-  downloadMedia: clientDownloadMedia
+  downloadMedia: clientDownloadMedia,
+  listWhiteboardNodes: clientListWhiteboardNodes,
+  createWhiteboardNodes: clientCreateWhiteboardNodes,
+  importSyntaxToWhiteboard: clientImportSyntaxToWhiteboard
 } = require('./feishu-doc-client.js');
+const {
+  WHITEBOARD_MARKER_PREFIX,
+  buildWhiteboardEnvelope,
+  formatWhiteboardMarkdown,
+  buildBoardBlockPayload,
+  parseFeishuWhiteboardBlocks,
+  buildImportPlan,
+  prepareNodesForImport,
+  pickBoardMeta,
+  BOARD_BLOCK_TYPE
+} = require('./feishu-whiteboard.js');
 
 function resolveConfigBaseDir() {
   // 优先使用当前目录下的本地配置（便于项目内提交/共享配置）
@@ -696,6 +710,109 @@ async function applyGitHubAlertBlocks(docId, descendants, blockIdRelation, githu
   }
 
   return { uploaded: totalUploaded, total: totalImagesAll };
+}
+
+async function applyFeishuWhiteboardBlocks(docId, descendants, blockIdRelation, whiteboardBlocks) {
+  if (!Array.isArray(whiteboardBlocks) || whiteboardBlocks.length === 0) return;
+
+  const markerToTempId = new Map();
+  for (const block of descendants) {
+    const text = extractBlockText(block).trim();
+    if (text.startsWith(WHITEBOARD_MARKER_PREFIX)) {
+      markerToTempId.set(text, block.block_id);
+    }
+  }
+
+  for (const item of whiteboardBlocks) {
+    let stage = 'resolve-placeholder';
+    const tempId = markerToTempId.get(item.marker);
+    const realId = tempId ? blockIdRelation.get(tempId) : '';
+    if (!realId) continue;
+
+    try {
+      stage = 'load-placeholder-block';
+      const placeholderBlock = await getBlock(docId, realId);
+      const parentId = placeholderBlock.parent_id;
+      const parentBlock = await getBlock(docId, parentId);
+      const placeholderIndex = (parentBlock.children || []).indexOf(realId);
+      if (placeholderIndex < 0) continue;
+
+      stage = 'create-board-block';
+      const boardPayload = buildBoardBlockPayload(item.envelope?.board || {});
+      const created = await createChildrenBlocks(docId, parentId, placeholderIndex, [boardPayload]);
+      const boardBlockId = created?.[0]?.block_id || '';
+      if (!boardBlockId) {
+        throw new Error('创建画板块失败：未返回 block_id');
+      }
+
+      stage = 'load-board-token';
+      const boardBlock = await getBlock(docId, boardBlockId);
+      const whiteboardId = String(boardBlock?.board?.token || '').trim();
+      if (!whiteboardId) {
+        throw new Error('创建画板块失败：未返回 board.token');
+      }
+
+      await new Promise((r) => setTimeout(r, 1000));
+
+      const plan = buildImportPlan(item.envelope?.nodes || []);
+      let importedSyntax = 0;
+
+      for (const syntaxPayload of plan.syntaxImports) {
+        stage = 'import-board-syntax';
+        await clientImportSyntaxToWhiteboard(whiteboardId, syntaxPayload);
+        importedSyntax += 1;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+
+      const nodes = prepareNodesForImport(plan.rawNodes);
+      if (nodes.length > 0) {
+        stage = 'import-board-nodes';
+        const result = await clientCreateWhiteboardNodes(whiteboardId, nodes, {
+          overwrite: importedSyntax === 0
+        });
+        console.log(
+          `  📋 ✅ 画板已还原: syntax=${importedSyntax}, raw=${nodes.length} 节点 (${result.batches} 批)`
+        );
+      } else if (importedSyntax > 0) {
+        console.log(`  📋 ✅ 画板已还原: syntax=${importedSyntax}（仅语法块）`);
+      } else {
+        console.log(`  📋 ✅ 画板已创建（空）: ${whiteboardId}`);
+      }
+
+      stage = 'delete-placeholder';
+      await deleteChildByIndex(docId, parentId, placeholderIndex + 1);
+    } catch (e) {
+      throw new Error(`处理飞书画板失败(${item.marker}, stage=${stage}): ${e.message}`);
+    }
+
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+async function prefetchWhiteboardExports(blocks) {
+  const markdownByToken = new Map();
+  const seen = new Set();
+
+  for (const block of blocks || []) {
+    const isBoard = block?.block_type === BOARD_BLOCK_TYPE || Boolean(block?.board?.token);
+    if (!isBoard) continue;
+    const token = String(block?.board?.token || '').trim();
+    if (!token || seen.has(token)) continue;
+    seen.add(token);
+
+    try {
+      const nodes = await clientListWhiteboardNodes(token);
+      const envelope = buildWhiteboardEnvelope(pickBoardMeta(block.board || {}), nodes);
+      markdownByToken.set(token, formatWhiteboardMarkdown(envelope));
+      console.log(`  📋 ✅ 导出画板: ${token} (${nodes.length} 节点)`);
+    } catch (e) {
+      console.warn(`  📋 ⚠️ 导出画板失败(${token}): ${e.message}`);
+      const envelope = buildWhiteboardEnvelope(pickBoardMeta(block.board || {}), []);
+      markdownByToken.set(token, formatWhiteboardMarkdown(envelope));
+    }
+  }
+
+  return markdownByToken;
 }
 
 async function resolvePublishTarget({
@@ -1432,7 +1549,7 @@ function formatGitHubAlertExportMarkdown(kind, renderedChildMarkdown) {
   return quoted.join('\n');
 }
 
-function renderDocBlocksToMarkdown(docId, blocks, imagePathByToken) {
+function renderDocBlocksToMarkdown(docId, blocks, imagePathByToken, whiteboardMarkdownByToken = new Map()) {
   const blockMap = new Map(blocks.map((b) => [b.block_id, b]));
   const root = blockMap.get(docId) || blocks.find((b) => b.block_id === docId);
   const rootChildren = root?.children || [];
@@ -1485,6 +1602,11 @@ function renderDocBlocksToMarkdown(docId, blocks, imagePathByToken) {
     }
     if (block.code) {
       return `${quotePrefix}\`\`\`\n${extractBlockText(block)}\n\`\`\`\n`;
+    }
+    if (block.board?.token || block.block_type === BOARD_BLOCK_TYPE) {
+      const token = String(block.board?.token || '').trim();
+      const snippet = token ? whiteboardMarkdownByToken.get(token) : '';
+      return snippet ? `${quotePrefix}${snippet}\n` : '\n';
     }
     if (block.table) {
       return `${renderTableBlock(block, blockMap)}\n`;
@@ -1546,7 +1668,8 @@ async function exportDocToMarkdown(docId, outputPath) {
     }
   }
 
-  const markdownBodyRaw = renderDocBlocksToMarkdown(docId, blocks, imagePathByToken);
+  const whiteboardMarkdownByToken = await prefetchWhiteboardExports(blocks);
+  const markdownBodyRaw = renderDocBlocksToMarkdown(docId, blocks, imagePathByToken, whiteboardMarkdownByToken);
   const markdownBody = normalizeMarkdownSpacing(markdownBodyRaw);
   const docFooter = `${FEISHU_DOC_ID_COMMENT_PREFIX}${docId} -->`;
   const finalMarkdown = `${markdownBody}\n\n${docFooter}\n`;
@@ -1572,7 +1695,8 @@ async function publish(
   publishTarget = DEFAULT_PUBLISH_TARGET,
   sourceKey = '',
   specialQuoteBlocks = [],
-  githubAlertBlocks = []
+  githubAlertBlocks = [],
+  whiteboardBlocks = []
 ) {
   // Step 1: 创建空文档或覆盖已有文档
   let docId = existingDocId;
@@ -1635,6 +1759,8 @@ async function publish(
   await applySpecialQuoteBlocks(docId, descendants, blockIdRelation, specialQuoteBlocks, sourceDir, uploadCtx, imageProgress);
 
   await applyGitHubAlertBlocks(docId, descendants, blockIdRelation, githubAlertBlocks, sourceDir, uploadCtx, imageProgress);
+
+  await applyFeishuWhiteboardBlocks(docId, descendants, blockIdRelation, whiteboardBlocks);
 
   await uploadImagePlaceholders(docId, descendants, blockIdRelation, imageRefs, placeholders, sourceDir, uploadCtx, imageProgress);
 
@@ -1929,7 +2055,8 @@ auth 子命令:
   content = normalizeObsidianImages(content);
   const githubAlertParsed = parseGitHubAlertBlocks(content);
   const specialQuoteParsed = parseSpecialQuoteBlocks(githubAlertParsed.content);
-  const transformed = replaceImagesWithPlaceholders(specialQuoteParsed.content);
+  const whiteboardParsed = parseFeishuWhiteboardBlocks(specialQuoteParsed.content);
+  const transformed = replaceImagesWithPlaceholders(whiteboardParsed.content);
 
   const imageRefs = transformed.imageRefs.length > 0 ? transformed.imageRefs : parseImageReferences(content);
   const publishContent = transformed.content;
@@ -1963,6 +2090,9 @@ auth 子命令:
     imageRefs.forEach((ref, i) => console.log(`  [${i}] ${ref.file} -> ${ref.token || 'N/A'}`));
     if (githubAlertParsed.blocks.length > 0) {
       console.log(`GitHub Alert: ${githubAlertParsed.blocks.length} 块 (${githubAlertParsed.blocks.map((b) => b.kind).join(', ')})`);
+    }
+    if (whiteboardParsed.blocks.length > 0) {
+      console.log(`飞书画板 JSON: ${whiteboardParsed.blocks.length} 块`);
     }
     if (existingDocId) {
       console.log(`发布目标: 覆盖已有文档 (${existingDocId})`);
@@ -2000,7 +2130,8 @@ auth 子命令:
       target,
       sourceKey,
       specialQuoteParsed.blocks,
-      githubAlertParsed.blocks
+      githubAlertParsed.blocks,
+      whiteboardParsed.blocks
     );
   }).then((publishedDocId) => {
     // 发布成功后：把 doc-id 写回本地 markdown（追加到最后一行注释）
@@ -2033,5 +2164,12 @@ module.exports = {
   mapFeishuCalloutToAlertKind,
   formatGitHubAlertExportMarkdown,
   renderDocBlocksToMarkdown,
-  isExportOutputDirectoryTarget
+  isExportOutputDirectoryTarget,
+  parseFeishuWhiteboardBlocks,
+  buildWhiteboardEnvelope,
+  formatWhiteboardMarkdown,
+  buildImportPlan,
+  prepareNodesForImport,
+  isFeishuWhiteboardPayload: require('./feishu-whiteboard.js').isFeishuWhiteboardPayload,
+  prefetchWhiteboardExports
 };

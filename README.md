@@ -1,8 +1,19 @@
 # publish-to-feishu
 
-**当前版本：0.6.0**（与 `package.json` 中 `version` 字段一致。）
+**当前版本：0.7.1**（与 `package.json` 中 `version` 字段一致。）
 
-将本地 Markdown（含相对路径图片）发布到飞书文档：支持新建与覆盖、图片占位与上传、OAuth 授权、UAT 自动刷新与缓存。支持发布到云盘文件夹、Wiki 根目录、Wiki 指定页面下。支持 [GitHub Alerts](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#alerts) 与飞书高亮块互转。
+将本地 Markdown（含相对路径图片）发布到飞书文档：支持新建与覆盖、图片占位与上传、OAuth 授权、UAT 自动刷新与缓存。支持发布到云盘文件夹、Wiki 根目录、Wiki 指定页面下。支持 [GitHub Alerts](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#alerts) 与飞书高亮块互转。支持飞书画板与 JSON 代码块双向同步。
+
+## 0.7.1 相对 0.7.0 的变更摘要
+
+- **画板导入**：带 `syntax` 的 Mermaid/PlantUML 块改走 `/nodes/plantuml` API；排除其展开子树后，其余节点以 raw API 追加写入。
+- **就绪重试**：新建画板块后等待并重试，缓解 `doc data is not ready`。
+- **导入顺序**：raw 节点按父子依赖排序，连线（`connector`）置后提交。
+
+## 0.7.0 相对 0.6.0 的变更摘要
+
+- **飞书画板**：`export` 将文档中所有画板块导出为带 `feishu_whiteboard: "1.0"` 标记的 ` ```json ` 代码块（含节点原始 JSON）；发布时识别该 JSON 并还原为飞书画板。
+- **OAuth**：新增画板权限 scope，需重新执行 `publish-to-feishu auth` 授权。
 
 ## 0.6.0 相对 0.5.0 的变更摘要
 
@@ -16,6 +27,34 @@
 - **标题**：可使用 `> [!NOTE] 可选标题` 与后续 `>` 正文行。
 - **导出**：`export` 子命令会把高亮块写回为上述 GitHub Alert 语法。
 - **限制**：若在飞书中手动修改高亮块颜色，导出时按背景色反推类型，可能与原始 `TIP`/`NOTE` 等不完全一致；无法匹配时按 `NOTE` 输出。
+
+## 飞书画板与 JSON 代码块
+
+- **导出**：文档中的飞书画板（画板块）会导出为如下格式的 JSON 代码块：
+
+  ````markdown
+  ```json
+  {
+    "feishu_whiteboard": "1.0",
+    "board": { "align": 2, "width": 800, "height": 600 },
+    "nodes": [ /* GET 画板节点 API 返回的原始数组 */ ]
+  }
+  ```
+  ````
+
+- **发布**：Markdown 中含上述 schema（`feishu_whiteboard` 必须为 `"1.0"` 且含 `nodes` 数组）的 ` ```json ` 块会创建飞书画板并写入节点；普通 JSON 代码块不受影响。
+- **权限**：需应用具备 `board:whiteboard:node:read` 与 `board:whiteboard:node:create`，并在 OAuth scope 中开启；升级后请重新授权：
+
+  ```bash
+  publish-to-feishu auth
+  ```
+
+- **导入策略**：发布时若 envelope 含 `syntax` 节点，先用 plantuml API 导入源码，再追加其余 raw 节点（自动排除 syntax 展开的 mind_map 子树，避免重复）。
+- **限制**：
+  - 画板内 **image 节点** 的图片 token 跨文档还原时可能失效，需手动重传。
+  - 节点数量很大时会分批写入 API（每批最多 50 个）。
+  - 经 plantuml 导入的思维导图，再导出时通常**不会**带回 `syntax` 包裹节点（API 行为差异）；与首次导出的 JSON 字节级不完全一致属预期。
+  - 复杂 raw 节点（分区、连线、独立 mind_map 等）roundtrip 后可能有字段漂移，飞书侧会规范化部分属性。
 
 ## 环境要求
 
