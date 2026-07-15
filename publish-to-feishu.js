@@ -88,8 +88,31 @@ function ensureDirForFile(filePath) {
 
 // ============ 常量 ============
 
-const IMAGE_PATTERN = /!\[\[([^\]]+\.(?:png|jpe?g|gif|webp|bmp|svg))\]\]|!\[[^\]]*\]\(([^)]+)\)/gi;
+const IMAGE_PATTERN = /!\[\[([^\]]+\.(?:png|jpe?g|gif|webp|bmp|svg))\]\]|!\[[^\]]*\]\(([^)]+)\)|<img\b[^>]*>/gi;
 const OBSIDIAN_IMAGE_PATTERN = /!\[\[([^\]]+\.(?:png|jpe?g|gif|webp|bmp|svg))\]\]/gi;
+const HTML_IMG_PATTERN = /<img\b[^>]*>/gi;
+
+function extractHtmlImgAttrs(imgTag) {
+  const tag = String(imgTag || '');
+  const srcMatch = tag.match(/\bsrc\s*=\s*["']([^"']+)["']/i);
+  const widthMatch = tag.match(/\bwidth\s*=\s*["']?(\d+)["']?/i);
+  return {
+    src: srcMatch ? srcMatch[1] : '',
+    width: widthMatch ? parseInt(widthMatch[1], 10) : 0
+  };
+}
+
+function extractImageFromMatch(match) {
+  const obsidianPath = match[1];
+  const markdownPathRaw = match[2];
+  if (obsidianPath) return { file: obsidianPath.trim(), width: 0 };
+  if (markdownPathRaw) {
+    const file = markdownPathRaw.replace(/\s+["'][^"']*["']\s*$/, '').trim();
+    return { file, width: 0 };
+  }
+  const attrs = extractHtmlImgAttrs(match[0]);
+  return { file: attrs.src.trim(), width: attrs.width };
+}
 const FEISHU_DOC_ID_COMMENT_ANY_RE = /<!--\s*feishu-doc-id:\s*([A-Za-z0-9_-]+)\s*-->/g;
 const FEISHU_DOC_ID_COMMENT_PREFIX = '<!-- feishu-doc-id: ';
 const DEFAULT_PUBLISH_TARGET = { mode: 'drive', folderToken: '' };
@@ -120,16 +143,8 @@ function parseImageReferences(content) {
   IMAGE_PATTERN.lastIndex = 0;
 
   while ((match = IMAGE_PATTERN.exec(content)) !== null) {
-    const obsidianPath = match[1];
-    const markdownPathRaw = match[2];
-    let imagePath = obsidianPath || markdownPathRaw || '';
-
-    // 处理标准 markdown 图片中的可选 title: ![](path "title")
-    if (!obsidianPath && markdownPathRaw) {
-      imagePath = markdownPathRaw.replace(/\s+["'][^"']*["']\s*$/, '');
-    }
-
-    refs.push({ file: imagePath.trim() });
+    const info = extractImageFromMatch(match);
+    refs.push({ file: info.file, width: info.width });
   }
   return refs;
 }
@@ -139,23 +154,17 @@ function normalizeObsidianImages(content) {
 }
 
 function extractImagePathFromMatch(match) {
-  const obsidianPath = match[1];
-  const markdownPathRaw = match[2];
-  let imagePath = obsidianPath || markdownPathRaw || '';
-  if (!obsidianPath && markdownPathRaw) {
-    imagePath = markdownPathRaw.replace(/\s+["'][^"']*["']\s*$/, '');
-  }
-  return imagePath.trim();
+  return extractImageFromMatch(match).file;
 }
 
 function replaceImagesWithPlaceholders(content) {
   const imageRefs = [];
   const placeholders = [];
   const replaced = content.replace(IMAGE_PATTERN, (...args) => {
-    const imagePath = extractImagePathFromMatch(args);
+    const info = extractImageFromMatch(args);
     const index = imageRefs.length;
     const token = `FEISHU_IMAGE_TOKEN_${index}`;
-    imageRefs.push({ file: imagePath, token });
+    imageRefs.push({ file: info.file, token, width: info.width });
     placeholders.push(token);
     return `\n${token}\n`;
   });
@@ -261,6 +270,7 @@ function parseSpecialQuoteBlocks(content) {
   const unorderedRe = /^[-*+]\s+(.+)$/;
   const orderedRe = /^\d+\.\s+(.+)$/;
   const imageLineRe = /^!\[[^\]]*\]\(([^)]+)\)\s*$/;
+  const htmlImgLineRe = /^<img\b[^>]*>$/i;
 
   while (i < lines.length) {
     if (!quoteLineRe.test(lines[i])) {
@@ -274,7 +284,7 @@ function parseSpecialQuoteBlocks(content) {
     while (i < lines.length && quoteLineRe.test(lines[i])) {
       const body = lines[i].replace(quoteLineRe, '$1');
       group.push(body);
-      if (unorderedRe.test(body.trim()) || orderedRe.test(body.trim()) || imageLineRe.test(body.trim())) {
+      if (unorderedRe.test(body.trim()) || orderedRe.test(body.trim()) || imageLineRe.test(body.trim()) || htmlImgLineRe.test(body.trim())) {
         hasSpecial = true;
       }
       i++;
@@ -294,7 +304,13 @@ function parseSpecialQuoteBlocks(content) {
       if (imageMatch) {
         const imagePathRaw = imageMatch[1] || '';
         const imagePath = imagePathRaw.replace(/\s+["'][^"']*["']\s*$/, '').trim();
-        items.push({ type: 'image', file: imagePath });
+        items.push({ type: 'image', file: imagePath, width: 0 });
+        continue;
+      }
+      const htmlImgMatch = line.match(htmlImgLineRe);
+      if (htmlImgMatch) {
+        const attrs = extractHtmlImgAttrs(htmlImgMatch[0]);
+        items.push({ type: 'image', file: attrs.src.trim(), width: attrs.width });
         continue;
       }
       const unorderedMatch = line.match(unorderedRe);
@@ -330,13 +346,8 @@ function parseMarkdownSegments(content) {
     if (match.index > lastEnd) {
       segments.push({ type: 'text', content: content.slice(lastEnd, match.index) });
     }
-    const obsidianPath = match[1];
-    const markdownPathRaw = match[2];
-    let imagePath = obsidianPath || markdownPathRaw || '';
-    if (!obsidianPath && markdownPathRaw) {
-      imagePath = markdownPathRaw.replace(/\s+["'][^"']*["']\s*$/, '');
-    }
-    segments.push({ type: 'image', file: imagePath.trim() });
+    const info = extractImageFromMatch(match);
+    segments.push({ type: 'image', file: info.file, width: info.width });
     lastEnd = match.index + match[0].length;
   }
 
@@ -541,7 +552,7 @@ async function applySpecialQuoteBlocks(docId, descendants, blockIdRelation, spec
             continue;
           }
           try {
-            const size = getDisplaySize(imagePath, 600);
+            const size = getDisplaySize(imagePath, item.width || 600);
             const quoteParent = await getBlock(docId, quoteContainerRootId);
             const quoteIndex = (quoteParent.children || []).length;
             await placeImageAtPlaceholder(
@@ -1154,7 +1165,7 @@ async function uploadImagePlaceholders(docId, descendants, blockIdRelation, imag
         continue;
       }
 
-      const size = getDisplaySize(imagePath, 600);
+      const size = getDisplaySize(imagePath, ref.width || 600);
       await placeImageAtPlaceholder(
         buildPlaceImageDeps(),
         docId,
@@ -2171,5 +2182,10 @@ module.exports = {
   buildImportPlan,
   prepareNodesForImport,
   isFeishuWhiteboardPayload: require('./feishu-whiteboard.js').isFeishuWhiteboardPayload,
-  prefetchWhiteboardExports
+  prefetchWhiteboardExports,
+  extractHtmlImgAttrs,
+  extractImageFromMatch,
+  replaceImagesWithPlaceholders,
+  parseImageReferences,
+  parseSpecialQuoteBlocks
 };

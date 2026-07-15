@@ -1,8 +1,12 @@
 # publish-to-feishu
 
-**当前版本：0.7.1**（与 `package.json` 中 `version` 字段一致。）
+**当前版本：0.8.0**（与 `package.json` 中 `version` 字段一致。）
 
 将本地 Markdown（含相对路径图片）发布到飞书文档：支持新建与覆盖、图片占位与上传、OAuth 授权、UAT 自动刷新与缓存。支持发布到云盘文件夹、Wiki 根目录、Wiki 指定页面下。支持 [GitHub Alerts](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#alerts) 与飞书高亮块互转。支持飞书画板与 JSON 代码块双向同步。
+
+## 0.8.0 相对 0.7.1 的变更摘要
+
+- **HTML 图片**：发布时支持解析 HTML `<img>` 标签（`<img src="..." width="525">`），自动提取 `src` 路径并上传；`width` 属性会被保留为飞书图片块的显示宽度上限。与标准 Markdown `![](path)`、Obsidian `![[path]]` 并列支持。
 
 ## 0.7.1 相对 0.7.0 的变更摘要
 
@@ -223,6 +227,20 @@ publish-to-feishu export <doc_id> [output.md | output-dir]
 - Markdown 内图片引用使用相对路径：`![](assets/xxx.png)`。
 - 文件末尾会追加注释备注：`<!-- feishu-doc-id: <doc_id> -->`。
 - 空 block 与段落间距会自动按 Markdown 规则规范化。
+
+## 支持的图片语法
+
+发布时，脚本会识别以下三种图片引用（路径均为相对 Markdown 文件的本地路径）：
+
+| 语法 | 示例 | 说明 |
+| --- | --- | --- |
+| 标准 Markdown | `![alt](assets/xxx.png)` | 最常用 |
+| Obsidian | `![[assets/xxx.png]]` | 自动转换为标准语法 |
+| HTML `<img>` | `<img src="assets/xxx.jpg" width="525">` | `width` 属性会作为飞书图片块显示宽度上限 |
+
+- 三种语法可混用，均会被提取、上传为飞书图片块。
+- HTML `<img>` 的 `width` 属性可选；未指定时按默认上限（600px）等比缩放。
+- 导出时统一写回标准 Markdown `![](assets/xxx.png)` 语法。
 
 ## doc-id 自动绑定（避免重复创建）
 
