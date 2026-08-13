@@ -117,7 +117,16 @@ npm install -g publish-to-feishu
 
 ## 配置
 
-1. 复制示例配置并填写应用凭证与默认文件夹：
+1. 配置默认发布位置（可选，推荐）：
+
+   - `default_publish_path`：默认发布路径（优先级高于 `default_folder_token`）
+     - `drive:<folder_token>`：发布到云盘文件夹
+     - `wiki-root:<space_id>`：发布到指定 Wiki 空间根目录
+     - `wiki-under:<node_token>`：发布到指定 Wiki 页面下
+   - `default_folder_token`：**已废弃**，仅兼容旧逻辑；未设置 `default_publish_path` 时才会使用
+   - `app_id`、`app_secret`：已内置公司共享应用凭证，**无需配置**即可使用；如需使用自定义应用，可在配置文件或通过 `config --app-id/--app-secret` 覆盖。
+
+2. 如需使用配置文件（例如设置默认发布位置或自定义应用凭证），可创建 `publish-config.json`：
 
    ```bash
    cp publish-config.example.json publish-config.json
@@ -129,14 +138,6 @@ npm install -g publish-to-feishu
    mkdir -p ~/.config/publish-to-feishu
    cp publish-config.example.json ~/.config/publish-to-feishu/publish-config.json
    ```
-
-2. 配置默认发布位置（可选，推荐）：
-   - `default_publish_path`：默认发布路径（优先级高于 `default_folder_token`）
-     - `drive:<folder_token>`：发布到云盘文件夹
-     - `wiki-root:<space_id>`：发布到指定 Wiki 空间根目录
-     - `wiki-under:<node_token>`：发布到指定 Wiki 页面下
-   - `default_folder_token`：**已废弃**，仅兼容旧逻辑；未设置 `default_publish_path` 时才会使用
-   - `app_id`、`app_secret`（不配置时使用内置默认值；配置后优先使用用户值）
 
 3. 首次使用前完成 OAuth 授权（获取并缓存 `user_access_token`）：
 

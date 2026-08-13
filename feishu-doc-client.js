@@ -30,8 +30,11 @@ function resolveConfigBaseDir() {
 const CONFIG_BASE_DIR = resolveConfigBaseDir();
 const PUBLISH_CONFIG_PATH = path.join(CONFIG_BASE_DIR, 'publish-config.json');
 const UAT_CACHE_PATH = path.join(CONFIG_BASE_DIR, '.uat-cache.json');
+// 公司共享飞书应用凭证，硬编码以便用户安装后开箱即用，无需自行配置。
+// 安全性由两层保障：1) 应用限制仅企业内部员工可授权；2) 读写文档需用户申请 UAT，仅可操作其有权限的文档。
+// 如需使用自定义应用，可通过 publish-config.json 或 config --app-id/--app-secret 覆盖。
 const DEFAULT_APP_ID = 'cli_a914ecd7df789cee';
-const DEFAULT_APP_SECRET = '';
+const DEFAULT_APP_SECRET = 'b2947aySlMDeAaHs1ukdFdO1U8HJFk5Z';
 const DEFAULT_OAUTH_SCOPES = [
   'docx:document',
   'docx:document.block:convert',

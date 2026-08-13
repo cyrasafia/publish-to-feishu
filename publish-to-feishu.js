@@ -78,8 +78,11 @@ function resolveConfigBaseDir() {
 
 const CONFIG_BASE_DIR = resolveConfigBaseDir();
 const PUBLISH_CONFIG_PATH = path.join(CONFIG_BASE_DIR, 'publish-config.json');
+// 公司共享飞书应用凭证，硬编码以便用户安装后开箱即用，无需自行配置。
+// 安全性由两层保障：1) 应用限制仅企业内部员工可授权；2) 读写文档需用户申请 UAT，仅可操作其有权限的文档。
+// 如需使用自定义应用，可通过 publish-config.json 或 config --app-id/--app-secret 覆盖。
 const DEFAULT_APP_ID = 'cli_a914ecd7df789cee';
-const DEFAULT_APP_SECRET = '';
+const DEFAULT_APP_SECRET = 'b2947aySlMDeAaHs1ukdFdO1U8HJFk5Z';
 
 function ensureDirForFile(filePath) {
   const dir = path.dirname(filePath);
@@ -1971,8 +1974,8 @@ function main() {
   - 仅在新建发布时，发布路径/位置参数才会生效
 
 config 子命令选项:
-  --app-id <id>          (config 子命令) 设置 Feishu app_id
-  --app-secret <secret>  (config 子命令) 设置 Feishu app_secret
+  --app-id <id>          (config 子命令) 设置 Feishu app_id（可选，已内置公司共享应用）
+  --app-secret <secret>  (config 子命令) 设置 Feishu app_secret（可选，已内置公司共享应用）
   --default-publish-path <path> (config 子命令) 推荐：设置默认发布路径（优先级最高）
   --default-folder-token <token> (config 子命令) [已废弃] 设置默认发布文件夹 token（仅兼容旧配置）
 
