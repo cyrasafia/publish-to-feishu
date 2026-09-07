@@ -1,8 +1,14 @@
 # publish-to-feishu
 
-**当前版本：0.8.0**（与 `package.json` 中 `version` 字段一致。）
+**当前版本：0.9.0**（与 `package.json` 中 `version` 字段一致。）
 
-将本地 Markdown（含相对路径图片）发布到飞书文档：支持新建与覆盖、图片占位与上传、OAuth 授权、UAT 自动刷新与缓存。支持发布到云盘文件夹、Wiki 根目录、Wiki 指定页面下。支持 [GitHub Alerts](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#alerts) 与飞书高亮块互转。支持飞书画板与 JSON 代码块双向同步。
+将本地 Markdown（含相对路径图片）发布到飞书文档：支持新建与覆盖、图片占位与上传、OAuth 授权、UAT 自动刷新与缓存。支持发布到云盘文件夹、Wiki 根目录、Wiki 指定页面下。支持 [GitHub Alerts](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#alerts) 与飞书高亮块互转。支持飞书画板与 JSON 代码块双向同步，及仅含单个思维导图的画板与 Mermaid 脑图代码块双向同步。
+
+## 0.9.0 相对 0.8.0 的变更摘要
+
+- **Mermaid 脑图导出**：`export` 时若画板仅包含**一个**思维导图（整体由 Mermaid/PlantUML 语法生成，或仅由 `mind_map` 节点构成的单一节点树），默认导出为 ` ```mermaid ` 脑图代码块，而非 JSON 节点。
+- **Mermaid 脑图导入**：发布时 Markdown 中的 ` ```mermaid ` 代码块若首行为 `mindmap`，会自动创建飞书画板并通过画板语法 API 导入为原生思维导图；其余 Mermaid 图（流程图等）仍作为普通代码块。
+- **禁用转换**：`export` 与主命令均新增 `--no-mermaid` 参数——导出侧画板一律导出为 JSON 节点（与 0.8.0 行为一致）；发布侧 Mermaid 代码块原样保留、不转换为画板。
 
 ## 0.8.0 相对 0.7.1 的变更摘要
 
@@ -32,21 +38,39 @@
 - **导出**：`export` 子命令会把高亮块写回为上述 GitHub Alert 语法。
 - **限制**：若在飞书中手动修改高亮块颜色，导出时按背景色反推类型，可能与原始 `TIP`/`NOTE` 等不完全一致；无法匹配时按 `NOTE` 输出。
 
-## 飞书画板与 JSON 代码块
+## 飞书画板、JSON 代码块与 Mermaid 脑图
 
-- **导出**：文档中的飞书画板（画板块）会导出为如下格式的 JSON 代码块：
+- **导出**：文档中的飞书画板（画板块）默认按以下规则导出：
+  - 画板**仅包含一个思维导图**时，导出为 ` ```mermaid ` 脑图代码块：
 
-  ````markdown
-  ```json
-  {
-    "feishu_whiteboard": "1.0",
-    "board": { "align": 2, "width": 800, "height": 600 },
-    "nodes": [ /* GET 画板节点 API 返回的原始数组 */ ]
-  }
-  ```
-  ````
+    ````markdown
+    ```mermaid
+    mindmap
+      root((根节点))
+        分支A
+          叶子
+        分支B
+    ```
+    ````
 
-- **发布**：Markdown 中含上述 schema（`feishu_whiteboard` 必须为 `"1.0"` 且含 `nodes` 数组）的 ` ```json ` 块会创建飞书画板并写入节点；普通 JSON 代码块不受影响。
+  - 其余情况导出为 JSON 代码块：
+
+    ````markdown
+    ```json
+    {
+      "feishu_whiteboard": "1.0",
+      "board": { "align": 2, "width": 800, "height": 600 },
+      "nodes": [ /* GET 画板节点 API 返回的原始数组 */ ]
+    }
+    ```
+    ````
+
+- **Mermaid 脑图判定**（满足其一即视为"仅一个思维导图"）：
+  - 画板整体由一个带 `syntax` 的语法节点生成，且其余节点均在其展开子树内 —— 直接导出其 Mermaid 源码；
+  - 画板仅由 `mind_map` 类型节点构成的单一节点树 —— 按节点层级重建 Mermaid 脑图文本（根节点导出为 `root((…))`，圆角分支导出为 `(…)`，纯文本分支不带形状；节点文本中的换行导出为 `<br/>`，`<>{}[]()` 等形状定界符转全角以避免语法冲突）。
+- **禁用转换**：`publish-to-feishu export <doc-id> [output] --no-mermaid` 可禁用 Mermaid 脑图导出，所有画板一律导出为 JSON 节点；`publish-to-feishu <md> --no-mermaid` 则在发布时保留 Mermaid 代码块原样、不转换为画板。
+- **发布（JSON）**：Markdown 中含上述 schema（`feishu_whiteboard` 必须为 `"1.0"` 且含 `nodes` 数组）的 ` ```json ` 块会创建飞书画板并写入节点；普通 JSON 代码块不受影响。
+- **发布（Mermaid）**：` ```mermaid ` 块首行为 `mindmap` 时，会创建飞书画板并通过画板语法 API（`/nodes/plantuml`）导入为原生思维导图；其余 Mermaid 图（`flowchart`、`sequenceDiagram` 等）仍按普通代码块处理。
 - **权限**：需应用具备 `board:whiteboard:node:read` 与 `board:whiteboard:node:create`，并在 OAuth scope 中开启；升级后请重新授权：
 
   ```bash
@@ -57,7 +81,10 @@
 - **限制**：
   - 画板内 **image 节点** 的图片 token 跨文档还原时可能失效，需手动重传。
   - 节点数量很大时会分批写入 API（每批最多 50 个）。
-  - 经 plantuml 导入的思维导图，再导出时通常**不会**带回 `syntax` 包裹节点（API 行为差异）；与首次导出的 JSON 字节级不完全一致属预期。
+  - 经 plantuml 导入的思维导图，再导出时通常**不会**带回 `syntax` 包裹节点（API 行为差异），此时走 `mind_map` 节点树重建路径；与首次导出的文本/JSON 字节级不完全一致属预期。
+  - 由 `mind_map` 节点树重建的 Mermaid 脑图仅保留**层级与文本**，不保留配色、图标、左右布局等样式信息；重建后再发布会按飞书默认样式重新生成思维导图。
+  - Mermaid 代码块无法承载画板级元数据：导出为 Mermaid 的画板，其 `align`/`width`/`height` 设置在再次发布后不保留（统一按默认对齐还原）。
+  - 混合画板（思维导图 + 其他图形/便签等）不满足"仅一个思维导图"条件，仍导出为 JSON。
   - 复杂 raw 节点（分区、连线、独立 mind_map 等）roundtrip 后可能有字段漂移，飞书侧会规范化部分属性。
 
 ## 环境要求
@@ -175,6 +202,9 @@ publish-to-feishu "sample/酒店详情页.md"
 # 导出飞书文档为本地 Markdown（图片下载到同目录 assets/）
 publish-to-feishu export <doc_id> "./exports/酒店详情页.md"
 
+# 导出时禁用 mermaid 脑图转换（画板一律导出为 JSON 节点）
+publish-to-feishu export <doc_id> "./exports/酒店详情页.md" --no-mermaid
+
 # 不传输出路径时，默认使用“飞书文档标题.md”
 publish-to-feishu export <doc_id>
 
@@ -188,6 +218,9 @@ publish-to-feishu auth --oauth-redirect-uri "https://myapp.com/callback" --oauth
 
 # 仅校验、不写入飞书
 publish-to-feishu --dry-run "sample/酒店详情页.md"
+
+# 发布时保留 mermaid 代码块原样（不转换为飞书画板）
+publish-to-feishu "sample/酒店详情页.md" --no-mermaid
 
 # 指定目标文档（覆盖）
 publish-to-feishu --doc-id <doc_id> "sample/酒店详情页.md"
@@ -216,7 +249,7 @@ publish-to-feishu config --default-folder-token <token>
 执行：
 
 ```bash
-publish-to-feishu export <doc_id> [output.md | output-dir]
+publish-to-feishu export <doc_id> [output.md | output-dir] [--no-mermaid]
 ```
 
 - 不传第二参数时：在当前工作目录下写入「飞书文档标题.md」。
@@ -224,6 +257,7 @@ publish-to-feishu export <doc_id> [output.md | output-dir]
 - 第二参数为 **`.md` 文件路径**时：写入该文件（路径已存在且为普通文件时亦按文件处理）。若需导出为**无扩展名**的文件，请先自行创建该文件再导出；否则不带 `.md` 的新路径会按「目录」处理。
 - 支持基础 Markdown 结构：标题、超链接、有序/无序列表、引用、加粗、表格。
 - 飞书**高亮块**会导出为 GitHub 风格 `> [!NOTE]` 等 Alert 语法（见上文「GitHub Alert 与飞书高亮块」）。
+- 飞书**画板块**会导出为 ` ```mermaid ` 脑图代码块（仅含单个思维导图时）或 ` ```json ` 节点块（见上文「飞书画板、JSON 代码块与 Mermaid 脑图」）。
 - 文档中的图片会下载到输出 Markdown 同目录下的 `assets/` 目录。
 - Markdown 内图片引用使用相对路径：`![](assets/xxx.png)`。
 - 文件末尾会追加注释备注：`<!-- feishu-doc-id: <doc_id> -->`。

@@ -58,6 +58,8 @@ const {
   WHITEBOARD_MARKER_PREFIX,
   buildWhiteboardEnvelope,
   formatWhiteboardMarkdown,
+  whiteboardNodesToMermaidMindmap,
+  formatMermaidMindmapMarkdown,
   buildBoardBlockPayload,
   parseFeishuWhiteboardBlocks,
   buildImportPlan,
@@ -773,7 +775,11 @@ async function applyFeishuWhiteboardBlocks(docId, descendants, blockIdRelation, 
 
       for (const syntaxPayload of plan.syntaxImports) {
         stage = 'import-board-syntax';
-        await clientImportSyntaxToWhiteboard(whiteboardId, syntaxPayload);
+        await clientImportSyntaxToWhiteboard(whiteboardId, syntaxPayload, {
+          syntaxType: syntaxPayload.syntaxType,
+          diagramType: syntaxPayload.diagramType,
+          styleType: syntaxPayload.styleType
+        });
         importedSyntax += 1;
         await new Promise((r) => setTimeout(r, 500));
       }
@@ -803,7 +809,8 @@ async function applyFeishuWhiteboardBlocks(docId, descendants, blockIdRelation, 
   }
 }
 
-async function prefetchWhiteboardExports(blocks) {
+async function prefetchWhiteboardExports(blocks, options = {}) {
+  const { mermaidMindmap = true } = options;
   const markdownByToken = new Map();
   const seen = new Set();
 
@@ -816,9 +823,15 @@ async function prefetchWhiteboardExports(blocks) {
 
     try {
       const nodes = await clientListWhiteboardNodes(token);
-      const envelope = buildWhiteboardEnvelope(pickBoardMeta(block.board || {}), nodes);
-      markdownByToken.set(token, formatWhiteboardMarkdown(envelope));
-      console.log(`  📋 ✅ 导出画板: ${token} (${nodes.length} 节点)`);
+      const mermaidCode = mermaidMindmap ? whiteboardNodesToMermaidMindmap(nodes) : null;
+      if (mermaidCode) {
+        markdownByToken.set(token, formatMermaidMindmapMarkdown(mermaidCode));
+        console.log(`  📋 ✅ 导出画板: ${token} → mermaid 脑图 (${nodes.length} 节点)`);
+      } else {
+        const envelope = buildWhiteboardEnvelope(pickBoardMeta(block.board || {}), nodes);
+        markdownByToken.set(token, formatWhiteboardMarkdown(envelope));
+        console.log(`  📋 ✅ 导出画板: ${token} (${nodes.length} 节点)`);
+      }
     } catch (e) {
       console.warn(`  📋 ⚠️ 导出画板失败(${token}): ${e.message}`);
       const envelope = buildWhiteboardEnvelope(pickBoardMeta(block.board || {}), []);
@@ -1647,7 +1660,7 @@ function renderDocBlocksToMarkdown(docId, blocks, imagePathByToken, whiteboardMa
   return joinNonEmptyLines(lines);
 }
 
-async function exportDocToMarkdown(docId, outputPath) {
+async function exportDocToMarkdown(docId, outputPath, options = {}) {
   const blocks = await clientListBlocks(docId);
   if (!Array.isArray(blocks) || blocks.length === 0) {
     throw new Error('未读取到文档块数据');
@@ -1682,7 +1695,7 @@ async function exportDocToMarkdown(docId, outputPath) {
     }
   }
 
-  const whiteboardMarkdownByToken = await prefetchWhiteboardExports(blocks);
+  const whiteboardMarkdownByToken = await prefetchWhiteboardExports(blocks, options);
   const markdownBodyRaw = renderDocBlocksToMarkdown(docId, blocks, imagePathByToken, whiteboardMarkdownByToken);
   const markdownBody = normalizeMarkdownSpacing(markdownBodyRaw);
   const docFooter = `${FEISHU_DOC_ID_COMMENT_PREFIX}${docId} -->`;
@@ -1876,16 +1889,21 @@ function main() {
   }
 
   if (args[0] === 'export') {
-    const docId = args[1] || '';
-    const outputFile = args[2] || '';
+    const noMermaid = args.includes('--no-mermaid');
+    const positional = args.slice(1).filter((a) => !String(a).startsWith('--'));
+    const docId = positional[0] || '';
+    const outputFile = positional[1] || '';
     if (!docId) {
-      console.error('❌ 用法: publish-to-feishu export <doc-id> [output.md | output-dir]');
+      console.error('❌ 用法: publish-to-feishu export <doc-id> [output.md | output-dir] [--no-mermaid]');
       process.exit(1);
     }
 
     const config = readPublishConfig();
 
     console.log(`📥 导出文档: ${docId}`);
+    if (noMermaid) {
+      console.log('📋 已禁用 mermaid 脑图转换：画板将导出为 JSON 节点');
+    }
     (async () => {
       let outputPath = '';
       if (outputFile) {
@@ -1900,7 +1918,7 @@ function main() {
       }
 
       console.log(`📝 输出文件: ${outputPath}`);
-      const result = await exportDocToMarkdown(docId, outputPath);
+      const result = await exportDocToMarkdown(docId, outputPath, { mermaidMindmap: !noMermaid });
       console.log(`\n${'='.repeat(50)}`);
       console.log(`📄 ${result.url}`);
       console.log(`📦 图片: ${result.imageCount}`);
@@ -1958,7 +1976,7 @@ function main() {
     console.log(`
 用法: publish-to-feishu <markdown文件> [选项]
       publish-to-feishu auth [--code <oauth_code>] [--manual-url <callback_url>] [--oauth-redirect-uri <uri>] [--oauth-scopes <scopes>]
-      publish-to-feishu export <doc-id> [output.md | output-dir]
+      publish-to-feishu export <doc-id> [output.md | output-dir] [--no-mermaid]
       publish-to-feishu config [选项]
 
 主命令选项:
@@ -1967,6 +1985,7 @@ function main() {
   --publish-path <path>  推荐：发布路径，支持 drive:<folder_token> / wiki-root:<space_id> / wiki-under:<node_token>
   --folder-token <token> [已废弃] 创建文档时指定父文件夹 token（仅兼容旧用法，建议改用 --publish-path）
   --dry-run              只解析不发布，显示段落结构
+  --no-mermaid           保留 mermaid 代码块原样发布，不转换为飞书画板
 
 覆盖发布规则:
   - 当传入 --doc-id，或 Markdown 文末存在 <!-- feishu-doc-id: ... --> 时，执行“覆盖发布”
@@ -1985,6 +2004,8 @@ export 子命令:
                               第二参数为目录（已存在目录、以 / 或 \\ 结尾、或不以 .md 结尾的新路径）时：
                                 在该目录下写入「飞书文档标题.md」（目录不存在则创建）
                               第二参数以 .md 结尾或指向已有文件时：按完整文件路径写入
+                              仅含单个思维导图的画板默认导出为 \`\`\`mermaid 脑图代码块
+                              --no-mermaid           禁用 mermaid 脑图转换，画板一律导出为 JSON 节点
                               文末自动追加: <!-- feishu-doc-id: <doc-id> -->
                               空 block 与段落间距会按 Markdown 规则自动规范化
 
@@ -2022,8 +2043,9 @@ auth 子命令:
   const filePath = path.resolve(args[0]);
   const docIdIdx = args.indexOf('--doc-id');
   const dryRun = args.includes('--dry-run');
+  const noMermaid = args.includes('--no-mermaid');
 
-  const MAIN_FLAGS = new Set(['--title', '-t', '--doc-id', '--folder-token', '--publish-path', '--dry-run', '--help', '-h', 'config']);
+  const MAIN_FLAGS = new Set(['--title', '-t', '--doc-id', '--folder-token', '--publish-path', '--dry-run', '--no-mermaid', '--help', '-h', 'config']);
   const readOptionalFlagValueStrict = (flag) => {
     const idx = args.indexOf(flag);
     if (idx < 0) return null;
@@ -2069,7 +2091,9 @@ auth 子命令:
   content = normalizeObsidianImages(content);
   const githubAlertParsed = parseGitHubAlertBlocks(content);
   const specialQuoteParsed = parseSpecialQuoteBlocks(githubAlertParsed.content);
-  const whiteboardParsed = parseFeishuWhiteboardBlocks(specialQuoteParsed.content);
+  const whiteboardParsed = parseFeishuWhiteboardBlocks(specialQuoteParsed.content, {
+    mermaidMindmap: !noMermaid
+  });
   const transformed = replaceImagesWithPlaceholders(whiteboardParsed.content);
 
   const imageRefs = transformed.imageRefs.length > 0 ? transformed.imageRefs : parseImageReferences(content);
@@ -2106,7 +2130,14 @@ auth 子命令:
       console.log(`GitHub Alert: ${githubAlertParsed.blocks.length} 块 (${githubAlertParsed.blocks.map((b) => b.kind).join(', ')})`);
     }
     if (whiteboardParsed.blocks.length > 0) {
-      console.log(`飞书画板 JSON: ${whiteboardParsed.blocks.length} 块`);
+      const mermaidCount = whiteboardParsed.blocks.filter((b) => b.kind === 'mermaid').length;
+      const jsonCount = whiteboardParsed.blocks.length - mermaidCount;
+      if (jsonCount > 0) {
+        console.log(`飞书画板 JSON: ${jsonCount} 块`);
+      }
+      if (mermaidCount > 0) {
+        console.log(`Mermaid 脑图: ${mermaidCount} 块`);
+      }
     }
     if (existingDocId) {
       console.log(`发布目标: 覆盖已有文档 (${existingDocId})`);
