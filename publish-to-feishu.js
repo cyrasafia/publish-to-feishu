@@ -43,6 +43,7 @@ const {
   insertDescendants: clientInsertDescendants,
   insertDescendantsUnderBlock: clientInsertDescendantsUnderBlock,
   clearDocumentContent: clientClearDocumentContent,
+  updateDocumentTitle: clientUpdateDocumentTitle,
   getBlockData: clientGetBlockData,
   createImageBlockAt: clientCreateImageBlockAt,
   createChildrenBlocks: clientCreateChildrenBlocks,
@@ -376,12 +377,16 @@ function maskConfigSecrets(config) {
   return masked;
 }
 
-function stripH1(content) {
-  const lines = content.split('\n');
+/** 提取首行 H1：返回 { title, rest }，title 为空表示首行不是 `# ` 开头 */
+function extractFirstH1(content) {
+  const lines = String(content || '').split('\n');
   if (lines[0] && lines[0].startsWith('# ')) {
-    return lines.slice(1).join('\n').replace(/^\n+/, '');
+    return {
+      title: lines[0].slice(2).trim(),
+      rest: lines.slice(1).join('\n').replace(/^\n+/, '')
+    };
   }
-  return content;
+  return { title: '', rest: content };
 }
 
 function readPublishConfig() {
@@ -1290,6 +1295,10 @@ async function clearDocumentContent(docId) {
   return clientClearDocumentContent(docId);
 }
 
+async function updateDocumentTitle(docId, title) {
+  return clientUpdateDocumentTitle(docId, title);
+}
+
 function collectTextFromElements(elements = []) {
   return elements.map(el => el.text_run?.content || '').join('');
 }
@@ -1733,9 +1742,12 @@ async function publish(
     docId = resolved.docId;
     shareUrl = resolved.shareUrl;
     try {
+      // 先更新标题再清空内容：若标题更新失败，文档内容不受影响，可安全重试
+      await updateDocumentTitle(docId, title);
       await clearDocumentContent(docId);
       if (!shareUrl) shareUrl = await getDocumentShareUrl(docId);
       console.log(`✅ 已清空文档内容: ${docId}`);
+      console.log(`📝 已更新文档标题: ${title}`);
       console.log(`   ${shareUrl}`);
     } catch (e) {
       if (!isMissingDocumentError(e)) throw e;
@@ -1980,7 +1992,7 @@ function main() {
       publish-to-feishu config [选项]
 
 主命令选项:
-  --title, -t <标题>     文档标题（默认使用文件名）
+  --title, -t <标题>     文档标题（优先级：参数 > 首行 H1 > 文件名）
   --doc-id <id>          指定要覆盖发布的文档 ID（优先级高于自动映射）
   --publish-path <path>  推荐：发布路径，支持 drive:<folder_token> / wiki-root:<space_id> / wiki-under:<node_token>
   --folder-token <token> [已废弃] 创建文档时指定父文件夹 token（仅兼容旧用法，建议改用 --publish-path）
@@ -2062,9 +2074,7 @@ auth 子命令:
 
   const explicitTitleLong = readOptionalFlagValueStrict('--title');
   const explicitTitleShort = readOptionalFlagValueStrict('-t');
-  const title = explicitTitleLong !== null ? explicitTitleLong
-               : explicitTitleShort !== null ? explicitTitleShort
-               : path.basename(filePath, path.extname(filePath));
+  const explicitTitle = explicitTitleLong !== null ? explicitTitleLong : explicitTitleShort;
   const sourceKey = path.resolve(filePath);
   let existingDocId = docIdIdx >= 0 ? explicitDocId : '';
   const explicitFolderToken = readOptionalFlagValueStrict('--folder-token');
@@ -2085,9 +2095,16 @@ auth 子命令:
     existingDocId = docIdFromComment;
   }
 
-  // 发布时要去掉尾部 doc-id 注释，否则会被 convert 进飞书正文
-  let content = markdownWithoutDocIdComment;
-  content = stripH1(content);
+  // 标题优先级：--title/-t 参数 > 首行 H1 > 文件名
+  const firstH1 = extractFirstH1(markdownWithoutDocIdComment);
+  const titleSource = explicitTitle !== null ? '参数'
+    : firstH1.title ? '首行 H1'
+    : '文件名';
+  const title = explicitTitle !== null ? explicitTitle
+    : firstH1.title || path.basename(filePath, path.extname(filePath));
+
+  // 发布时要去掉尾部 doc-id 注释，否则会被 convert 进飞书正文；首行 H1 已提取为文档标题，正文不再重复
+  let content = firstH1.rest;
   content = normalizeObsidianImages(content);
   const githubAlertParsed = parseGitHubAlertBlocks(content);
   const specialQuoteParsed = parseSpecialQuoteBlocks(githubAlertParsed.content);
@@ -2102,7 +2119,7 @@ auth 子命令:
   const imageCount = imageRefs.length + specialQuoteParsed.blocks.reduce((sum, s) => sum + s.items.filter(i => i.type === 'image').length, 0) + githubAlertParsed.blocks.reduce((sum, a) => { const inner = replaceImagesWithPlaceholders(String(a.innerMarkdown || '')); return sum + inner.imageRefs.length; }, 0);
 
   console.log(`📄 文件: ${args[0]}`);
-  console.log(`📝 标题: ${title}`);
+  console.log(`📝 标题: ${title}（来源: ${titleSource}）`);
   console.log(`📦 图片引用: ${imageCount} 张`);
   if (existingDocId) {
     console.log(`📍 发布方式: 覆盖已有文档 (${existingDocId})`);

@@ -783,6 +783,20 @@ async function getDocumentTitle(docId) {
   return title;
 }
 
+/** 更新文档标题：标题即根块（Page Block，block_type 1，block_id 与 document_id 相同）的文本内容 */
+async function updateDocumentTitle(docId, title) {
+  const result = await callFeishuAPI('PATCH', `/docx/v1/documents/${docId}/blocks/${docId}`, {
+    update_text_elements: {
+      elements: [{ text_run: { content: String(title || '') } }],
+      block_type: 1
+    }
+  }, false);
+  if (result.code !== 0) {
+    throw new Error(`更新文档标题失败: ${result.msg}`);
+  }
+  return result;
+}
+
 async function convertMarkdownToBlocks(markdown) {
   return callFeishuAPI('POST', '/docx/v1/documents/blocks/convert', {
     content_type: 'markdown',
@@ -2054,6 +2068,7 @@ module.exports = {
   getWikiNode,
   createWikiDocxNode,
   getDocumentTitle,
+  updateDocumentTitle,
   convertMarkdownToBlocks,
   insertDescendants,
   insertDescendantsUnderBlock,
